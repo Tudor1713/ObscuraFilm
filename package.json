@@ -14,7 +14,8 @@
   },
   "scripts": {
     "start": "electron .",
-    "pack": "node tools/pack.js"
+    "pack": "node tools/pack.js",
+    "dist": "node tools/pack.js --release && npx --yes electron-builder@26.15.3 --win nsis --prepackaged dist/release/暗盒-win32-x64 --config tools/installer.json --publish never"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",

@@ -4,6 +4,10 @@
 
 A desktop photo album that keeps your pictures on 35 mm film: twelve canisters on a shelf, a strip you pull out frame by frame, and a darkroom where each frame develops from black and white into the film you chose — printed by SpektraLab's spectral film engine, grain and halation included. Windows, Electron + three.js.
 
+## Windows 版
+
+下载 [ObscuraFilm-2.0.1-win-x64.exe](https://github.com/Tudor1713/ObscuraFilm/releases/download/v2.0.1/ObscuraFilm-2.0.1-win-x64.exe)，双击安装。支持 64 位 Windows 10 / 11，内置胶片引擎。安装包没有代码签名，Windows 拦下时点「更多信息 → 仍要运行」。
+
 ## Apple 芯片 Mac 版
 
 已公开发布 [Mac 安装包与完整源码（v1.1.0-macos.1）](https://github.com/Tudor1713/ObscuraFilm/releases/tag/v1.1.0-macos.1)。支持 M 系列芯片、macOS 15+，内置 SpektraLab 的 ARM64 C++ / Metal 胶片引擎，沿用本项目的原有前端与相册交互。
@@ -54,6 +58,12 @@ npm run pack
 ```
 
 生成 `dist/暗盒-win32-x64/暗盒.exe`，引擎和它需要的数据、许可证一起放进 `resources/spektralab/`。
+
+```bash
+npm run dist
+```
+
+生成给别人用的安装包 `dist/release/ObscuraFilm-<版本>-win-x64.exe`，不带本机的 `local.json`。
 
 ### 本机设置
 

@@ -1,0 +1,23 @@
+{
+  "appId": "com.anhe.film",
+  "productName": "暗盒",
+  "copyright": "GPL-3.0 · Tudor1713",
+  "artifactName": "ObscuraFilm-${version}-win-x64.${ext}",
+  "electronVersion": "44.9.3",
+  "npmRebuild": false,
+  "directories": { "output": "dist/release", "buildResources": "build" },
+  "win": { "target": ["nsis"], "icon": "build/icon.ico" },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "暗盒",
+    "uninstallDisplayName": "暗盒",
+    "deleteAppDataOnUninstall": false,
+    "installerLanguages": ["zh_CN", "en_US"],
+    "differentialPackage": false,
+    "runAfterFinish": true
+  }
+}
