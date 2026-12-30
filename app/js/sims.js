@@ -80,11 +80,11 @@ const WEAK_BACKING = new Set(['fujifilm_c200','fujifilm_neopan_acros_100_ii','fu
 export function halationOf(id) {
   const sim = simById(id);
   if (sim.id === 'none') return null;
-  if (id === 'cinestill_800t') return { near:[.35,.049,0], far:[.35,0,0], radii:[12.47/1800,41.64/1800], headroom:true, threshold:.1166, gamma:1.43 };
+  if (id === 'cinestill_800t') return { near: [.363, 0, 0], far: [.169, .006, 0], radii: [35/1800, 53/1800] };
   const weak = WEAK_BACKING.has(id), mono = sim.group === 'bw';
   const near = mono ? [.18,.18,.18] : weak ? [.7423,.000043,.00476] : [.045,.008,.002];
   const far = mono ? [.025,.025,.025] : weak ? [.000002,.11736,.000906] : [.008,.002,0];
-  return {near, far, radii:[4.90/1800,5.49/1800], headroom:false, threshold:.5, gamma:1};
+  return {near, far, radii:[4.90/1800,5.49/1800]};
 }
 
 export const simById = id => SIMS.find(s => s.id === id) || SIMS[0];

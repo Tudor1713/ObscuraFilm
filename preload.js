@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('anhe', {
   titlebar: dark => ipcRenderer.send('titlebar', !!dark),
+  onAway: fn => ipcRenderer.on('away', () => fn()),
   // screen recording: main.js owns the file, the page streams chunks into it
   rec: {
     start: (ext, at) => ipcRenderer.invoke('rec:start', ext, at),

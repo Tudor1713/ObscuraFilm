@@ -12,7 +12,8 @@ protocol.registerSchemesAsPrivileged([
 const ROOT = path.join(__dirname, 'app');
 // optional machine-local settings beside main.js (git-ignored; see README): { "recordingsDir": "..." }
 const LOCAL = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'local.json'), 'utf8')); } catch { return {}; } })();
-const PAPER = '#ebe8e2', INK = '#3a352e', DARK = '#0e0d0c', DARK_INK = '#cfc8bc';
+// the window starts in the dark (js/prologue.js); its own buttons float over the page and only change ink
+const INK = '#3a352e', DARK = '#0e0d0c', DARK_INK = '#cfc8bc', CLEAR = '#00000000';
 let win;
 const lab = new Lab();
 
@@ -42,9 +43,9 @@ function serve() {
 function createWindow(opts = {}) {
   win = new BrowserWindow({
     width: 1480, height: 920, minWidth: 980, minHeight: 640, useContentSize: true, show: false,
-    backgroundColor: PAPER, title: '暗盒',
+    backgroundColor: DARK, title: '暗盒',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: PAPER, symbolColor: INK, height: 40 },
+    titleBarOverlay: { color: CLEAR, symbolColor: DARK_INK, height: 40 },
     icon: path.join(__dirname, 'build', 'icon.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -55,7 +56,7 @@ function createWindow(opts = {}) {
   allowSelfCapture(win.webContents.session);
   win.on('move', placePill);
   win.on('resize', placePill);
-  win.on('minimize', () => pill?.hide());
+  win.on('minimize', () => { pill?.hide(); win.webContents.send('away'); });
   win.on('restore', () => { placePill(); pill?.showInactive(); });
   win.webContents.on('will-navigate', e => e.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -65,7 +66,7 @@ function createWindow(opts = {}) {
 }
 
 ipcMain.on('titlebar', (e, dark) => {
-  win?.setTitleBarOverlay({ color: dark ? DARK : PAPER, symbolColor: dark ? DARK_INK : INK });
+  win?.setTitleBarOverlay({ color: CLEAR, symbolColor: dark ? DARK_INK : INK });
   if (pillAt) pillAt.dark = !!dark;
   pill?.webContents.send('rec:theme', !!dark);
 });

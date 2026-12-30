@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
 <title>录制中</title>
+<link rel="stylesheet" href="fonts/fonts-sc.css">
 <style>
   @font-face { font-family: "IBM Plex Mono"; src: url(fonts/ibm-plex-mono-latin-500-normal.woff2) format('woff2'); font-weight: 500; }
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
@@ -12,7 +13,7 @@
   button {
     height: 100%; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 0; border-radius: 8px;
     background: transparent; color: #5d564c; cursor: pointer;
-    font: 500 10.5px/1 "IBM Plex Mono", Consolas, monospace; letter-spacing: .08em; font-variant-numeric: tabular-nums;
+    font: 500 11px/1 "IBM Plex Mono", monospace; letter-spacing: .08em; font-variant-numeric: tabular-nums;
     transition: background .2s, color .2s;
   }
   button:hover { background: rgba(30, 27, 23, .06); color: #1e1b17; }
@@ -20,7 +21,7 @@
   .dot::before { content: ''; position: absolute; inset: 1.8px; border-radius: 50%; border: 1.5px solid rgba(214, 64, 44, .42); }
   .dot::after { content: ''; position: absolute; inset: 6px; border-radius: 50%; background: #d6402c; animation: pulse 1.8s ease-in-out infinite; }
   button:hover .dot::after { inset: 5.5px; border-radius: 1.5px; animation: none; }
-  .stop { display: none; letter-spacing: .16em; font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 11px; }
+  .stop { display: none; letter-spacing: .16em; font-family: "Noto Sans SC", sans-serif; font-size: 11px; }
   button:hover .time { display: none; }
   button:hover .stop { display: block; }
   body.dark button { color: #b9b1a5; }

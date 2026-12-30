@@ -1,8 +1,8 @@
 import * as THREE from '../vendor/three.module.js';
-import { RoomEnvironment } from '../vendor/RoomEnvironment.js';
 import { STOCKS, EXPOSURES, KIND_LABEL, stockById, loadLabelFonts } from './stocks.js';
 import { Canister, FILM_YC, MOUTH, EXIT_HEADING } from './canister.js';
 import { Film, LEADER, PITCH, FILM_W, lutTexture } from './film.js';
+import { Sun, Dusk, SUN_DIR, WALL_Z, PLANK_D, PLANK_T, roomEnvironment, makeWall, makePlank, makePanel, houseMaterials, aoMaterial } from './room.js';
 import { SIMS, GROUPS, simOf, simById, lutData, gradePixels, grainOf, halationOf } from './sims.js';
 import { Grader } from './grade.js';
 import { printOf, dropPrints, forgetPrints } from './prints.js';
@@ -10,6 +10,7 @@ import * as store from './store.js';
 import { Sound } from './sound.js';
 import { Lightbox } from './lightbox.js';
 import { Recorder } from './recorder.js';
+import { prologue } from './prologue.js';
 
 const $ = s => document.querySelector(s);
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -20,6 +21,7 @@ const ease = {
   inOut: t => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2),
   out: t => 1 - (1 - t) ** 3,
   sine: t => -(Math.cos(Math.PI * t) - 1) / 2,
+  carry: t => 1 - (1 - t) ** 2.7 * (1 + 2.7 * t),    // something picked up: away at once, long in settling
 };
 // easings built from a speed curve: up to speed by `a`, an even run, slowing from `b`
 function profile(a, b, pw) {
@@ -33,16 +35,11 @@ function profile(a, b, pw) {
 const glide = profile(0.2, 0.42, 1.25);   // a hand pulling film: a firm start, a long even draw, an unhurried stop
 const reel = profile(0.1, 0.55, 1.7);     // cranking it back: takes up at once, winds evenly, eases as the leader arrives
 
-const SHORT = {
-  gold200: 'Kodak Gold 200', velvia50: 'Fuji Velvia 50', hp5: 'Ilford HP5 Plus', c200: 'Fujicolor C200',
-  cine800t: 'CineStill 800T', portra400: 'Kodak Portra 400', trix400: 'Kodak Tri-X 400', lomo800: 'Lomo Color 800',
-  e100: 'Kodak E100', vista200: 'Agfa Vista 200', acros100: 'Fuji Acros II', lucky100: 'Lucky SHD 100',
-};
-const SLOT = 5.25, SHELF_GAP = 8.3, CAN_Z = -0.5, WALL_Z = -3.45, PLANK_D = 4.35, PLANK_T = 0.92;
+const SLOT = 5.25, SHELF_GAP = 8.3, CAN_Z = -0.5;
 const TAG_H = 28;    // css px of a tag card at scale 1
 const PLANK_FRONT = WALL_Z + PLANK_D;
 const STUB = { p: 4.2, curl: 2.05, curlLen: 3.1 };
-
+const CALM = matchMedia('(prefers-reduced-motion: reduce)').matches;
 // ---------------------------------------------------------------- renderer & stage
 const canvas = $('#gl');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
@@ -50,235 +47,45 @@ renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
 renderer.setSize(innerWidth, innerHeight, false);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.NeutralToneMapping;
-renderer.toneMappingExposure = 1.06;
+renderer.toneMappingExposure = 1.08;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.VSMShadowMap;
 renderer.shadowMap.autoUpdate = false;
 
 const scene = new THREE.Scene();
-const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.42;
+scene.background = new THREE.Color(0x0e0d0c);
+const ENV = roomEnvironment(renderer);
+scene.environment = ENV;
 const camera = new THREE.PerspectiveCamera(24, innerWidth / innerHeight, 1, 500);
 
-const rgb = hex => { const n = parseInt(hex.slice(1), 16); return new THREE.Vector3((n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255); };
-const OVER = { blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor, transparent: false };
-
-// paper backdrop and the veil that fogs the shelf out behind an opened roll (same gradient, so they agree)
-const PAPER_FRAG = /* glsl */`
-uniform vec3 uTop; uniform vec3 uBot; uniform vec2 uRes; uniform float uAlpha;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-void main() {
-  vec2 uv = gl_FragCoord.xy / uRes;
-  vec3 c = mix(uBot, uTop, smoothstep(0.0, 1.0, uv.y));
-  vec2 q = vec2((uv.x - 0.42) * uRes.x / uRes.y, uv.y - 0.7);
-  c *= 1.0 + 0.05 * exp(-dot(q, q) * 1.5);
-  vec2 v = uv - 0.5;
-  c *= 1.0 - dot(v, v) * 0.22;
-  c += (hash(gl_FragCoord.xy) - 0.5) / 255.0;
-  gl_FragColor = vec4(c, uAlpha);
-}`;
-function screenQuad(alpha, order) {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
-    uniforms: { uTop: { value: rgb('#efece6') }, uBot: { value: rgb('#e1ddd5') }, uRes: { value: new THREE.Vector2(1, 1) }, uAlpha: { value: alpha } },
-    vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
-    fragmentShader: PAPER_FRAG, depthTest: false, depthWrite: false, ...OVER,
-  }));
-  m.frustumCulled = false;
-  m.renderOrder = order;
-  scene.add(m);
-  return m;
-}
-const backdrop = screenQuad(1, -100);
-const veil = screenQuad(0, 5);
-veil.visible = false;
-veil.onAfterRender = r => r.clearDepth();       // the opened can and its film draw above everything shelved
-
-// the light panel the strip is held against
-const panel = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
-  uniforms: { uSize: { value: new THREE.Vector2(1, 1) }, uAlpha: { value: 0 }, uColor: { value: rgb('#fdfcf9') }, uEdge: { value: 1.5 } },
-  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: /* glsl */`
-    uniform vec2 uSize; uniform float uAlpha; uniform vec3 uColor; uniform float uEdge; varying vec2 vUv;
-    void main() {
-      vec2 p = (vUv - 0.5) * uSize;
-      vec2 d = abs(p) - (uSize * 0.5 - uEdge);
-      float a = (1.0 - smoothstep(-uEdge, uEdge, d.x)) * (1.0 - smoothstep(-uEdge, uEdge, d.y));
-      float core = 1.0 - 0.03 * smoothstep(0.0, uSize.y * 0.5, abs(p.y));
-      gl_FragColor = vec4(uColor * core, a * uAlpha);
-    }`,
-  depthTest: false, depthWrite: false, ...OVER,
-}));
-panel.renderOrder = 6;
-panel.frustumCulled = false;
-panel.visible = false;
-scene.add(panel);
-
-// late-afternoon sun through a window: one far spotlight throws the soft shadows and, through its
-// `map`, the out-of-focus shade of leaves outside
-const SUN_DIR = new THREE.Vector3(-0.55, 0.45, 0.7).normalize();
-let r0 = 20240527;
-const rnd = () => (r0 = (r0 * 16807) % 2147483647) / 2147483647;
-
-function leafTexture() {
-  const S = 1024;
-  const c = document.createElement('canvas');
-  c.width = c.height = S;
-  const g = c.getContext('2d');
-  g.fillStyle = '#fff';
-  g.fillRect(0, 0, S, S);
-  const layer = document.createElement('canvas');
-  layer.width = layer.height = S;
-  const lg = layer.getContext('2d');
-  const leaf = (x, y, len, a) => {
-    const wid = len * (0.26 + rnd() * 0.1);
-    lg.save(); lg.translate(x, y); lg.rotate(a);
-    lg.beginPath(); lg.moveTo(0, 0);
-    lg.bezierCurveTo(len * 0.25, -wid, len * 0.7, -wid * 0.9, len, 0);
-    lg.bezierCurveTo(len * 0.7, wid * 0.8, len * 0.25, wid, 0, 0);
-    lg.fill(); lg.restore();
-  };
-  // a branch is a quadratic stem with leaves alternating along it; the wall sees roughly
-  // x 100..800 and y 150..800 of this texture (measured with a projected grid)
-  const branch = (x0, y0, cx, cy, x1, y1, len) => {
-    lg.lineWidth = len * 0.07; lg.lineCap = 'round';
-    lg.beginPath(); lg.moveTo(x0, y0); lg.quadraticCurveTo(cx, cy, x1, y1); lg.stroke();
-    const n = Math.round(Math.hypot(x1 - x0, y1 - y0) / (len * 0.42));
-    for (let i = 1; i <= n; i++) {
-      const t = i / n, u = 1 - t;
-      const x = u * u * x0 + 2 * u * t * cx + t * t * x1, y = u * u * y0 + 2 * u * t * cy + t * t * y1;
-      const dx = 2 * u * (cx - x0) + 2 * t * (x1 - cx), dy = 2 * u * (cy - y0) + 2 * t * (y1 - cy);
-      const a = Math.atan2(dy, dx), side = i % 2 ? 1 : -1, l = len * (0.75 + rnd() * 0.45) * (1 - t * 0.35);
-      leaf(x, y, l, a + side * (0.7 + rnd() * 0.45));
-      if (rnd() > 0.55) leaf(x, y, l * 0.8, a - side * (0.6 + rnd() * 0.4));
-    }
-    leaf(x1, y1, len * 0.8, Math.atan2(y1 - cy, x1 - cx));
-  };
-  const pass = (blur, alpha, list) => {
-    lg.clearRect(0, 0, S, S);
-    lg.fillStyle = lg.strokeStyle = '#000';
-    for (const b of list) branch(...b);
-    g.save(); g.filter = `blur(${blur}px)`; g.globalAlpha = alpha; g.drawImage(layer, 0, 0); g.restore();
-  };
-  pass(20, 0.46, [[0, 470, 170, 400, 360, 520, 120], [440, 1024, 560, 860, 720, 770, 110], [0, 900, 140, 800, 300, 770, 120]]);
-  pass(8, 0.6, [[0, 330, 200, 230, 430, 300, 96], [0, 640, 220, 590, 400, 700, 100], [230, 1024, 300, 800, 520, 650, 92], [40, 170, 160, 140, 290, 220, 80]]);
-  pass(3, 0.32, [[120, 560, 190, 520, 260, 560, 54], [330, 860, 380, 820, 430, 840, 50]]);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
-const sun = new THREE.SpotLight(0xffecd2, 1.85, 0, 0.21, 0.2, 0);
-sun.map = leafTexture();
-sun.castShadow = true;
-sun.shadow.mapSize.set(4096, 4096);
-sun.shadow.camera.near = 60;
-sun.shadow.camera.far = 180;
-sun.shadow.radius = 7;
-sun.shadow.blurSamples = 20;
-sun.shadow.bias = -0.0016;
-sun.shadow.normalBias = 0.02;
-scene.add(sun, sun.target);
-const sky = new THREE.HemisphereLight(0xf4f2ef, 0xd8ccba, 0.22);
+const sun = new Sun(renderer, scene);
+const sky = new THREE.HemisphereLight(0xf6f1ea, 0xcdb592, 0);
 scene.add(sky);
-
-function noise1(x, seed) {
-  const h = n => { const v = Math.sin(n * 127.1 + seed * 311.7) * 43758.5453; return v - Math.floor(v); };
-  const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f);
-  return h(i) * (1 - u) + h(i + 1) * u;
-}
-
-function plasterTexture() {
-  const N = 512, c = document.createElement('canvas');
-  c.width = c.height = N;
-  const g = c.getContext('2d'), d = g.createImageData(N, N);
-  for (let i = 0; i < d.data.length; i += 4) {
-    const v = 243 + (Math.random() - 0.5) * 9;
-    d.data[i] = v; d.data[i + 1] = v - 1; d.data[i + 2] = v - 3; d.data[i + 3] = 255;
-  }
-  g.putImageData(d, 0, 0);
-  for (let i = 0; i < 90; i++) {
-    const x = rnd() * N, y = rnd() * N, r = 20 + rnd() * 90;
-    const gr = g.createRadialGradient(x, y, 0, x, y, r);
-    gr.addColorStop(0, `rgba(${rnd() > 0.5 ? '255,255,255' : '150,130,110'},0.05)`);
-    gr.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = gr;
-    g.fillRect(x - r, y - r, r * 2, r * 2);
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(9, 6);
-  return t;
-}
-
-const wall = new THREE.Mesh(new THREE.PlaneGeometry(400, 260), new THREE.MeshStandardMaterial({ color: 0xf2ece2, map: plasterTexture(), roughness: 0.97 }));
-wall.position.z = WALL_Z;
-wall.receiveShadow = true;
-wall.renderOrder = -50;
+// what the light table throws back on the can beside it; off until a roll is opened
+const spill = [new THREE.DirectionalLight(0xfff0da, 0), new THREE.DirectionalLight(0xffe2bd, 0)];
+spill[0].position.set(-1, 0.05, -0.22);
+spill[1].position.set(0.9, 0.35, -0.75);
+scene.add(...spill);
+const wall = makeWall(renderer, ENV);
 scene.add(wall);
+const dusk = new Dusk(scene);
+const panel = makePanel();
+scene.add(panel);
+const aoMat = aoMaterial();
 
-// white oak: long wavy grain, darker latewood lines, fine pores and the odd ray fleck
-function oakTexture() {
-  const W = 2048, H = 512, c = document.createElement('canvas');
-  c.width = W; c.height = H;
-  const g = c.getContext('2d'), d = g.createImageData(W, H);
-  const warpA = new Float32Array(W), warpB = new Float32Array(W);
-  for (let x = 0; x < W; x++) { warpA[x] = noise1(x * 0.0021, 1) * 46 + noise1(x * 0.011, 2) * 6; warpB[x] = noise1(x * 0.004, 3); }
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const yy = y + warpA[x];
-      const band = noise1(yy * 0.05, 4) * 0.6 + noise1(yy * 0.19, 5) * 0.4;
-      const line = Math.pow(Math.abs(Math.sin(yy * 0.115 + band * 4.5)), 14);
-      const tone = 0.5 + (noise1(yy * 0.012, 6) - 0.5) * 0.5 + (warpB[x] - 0.5) * 0.12;
-      const k = line * 0.22 + (1 - band) * 0.05;
-      const i = (y * W + x) * 4;
-      d.data[i] = 222 + tone * 18 - k * 70;
-      d.data[i + 1] = 196 + tone * 16 - k * 66;
-      d.data[i + 2] = 160 + tone * 14 - k * 58;
-      d.data[i + 3] = 255;
-    }
-  }
-  g.putImageData(d, 0, 0);
-  for (let i = 0; i < 9000; i++) {
-    g.fillStyle = `rgba(110,75,40,${0.06 + rnd() * 0.1})`;
-    g.fillRect(rnd() * W, rnd() * H, 2 + rnd() * 9, 1);
-  }
-  for (let i = 0; i < 160; i++) {
-    g.fillStyle = `rgba(250,236,210,${0.08 + rnd() * 0.1})`;
-    g.beginPath(); g.ellipse(rnd() * W, rnd() * H, 6 + rnd() * 22, 1.5 + rnd() * 2, 0, 0, Math.PI * 2); g.fill();
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  return t;
+// The light, as three dials: the day outside, the lamps of the light table, and how much the cans mirror
+// of the room. day 1 / table 0 is the shelf; day low / table 1 is a roll on the table.
+const light = { day: 1, table: 0, mirror: 1, bounce: 1 };
+function setLight(o) {
+  Object.assign(light, o);
+  const { day, table, mirror, bounce } = light;
+  sun.light.intensity = 2.55 * day;
+  sky.intensity = 0.2 * day;
+  scene.environmentIntensity = 0.5 * mirror;
+  for (const m of [wall.material, ...houseMaterials()]) m.envMapIntensity = 0.42 * bounce;
+  spill[0].intensity = 2.6 * table;
+  spill[1].intensity = 0.7 * table;
 }
-const oak = oakTexture();
-const oakEdge = oak.clone();
-oakEdge.repeat.set(1, 0.2);
-oakEdge.offset.set(0, 0.4);
-const oakEnd = new THREE.MeshPhysicalMaterial({ color: 0xd8bf98, roughness: 0.8 });
-const plankMats = [
-  oakEnd, oakEnd,
-  new THREE.MeshPhysicalMaterial({ map: oak, roughness: 0.6, clearcoat: 0.12, clearcoatRoughness: 0.55 }),
-  new THREE.MeshPhysicalMaterial({ color: 0xcdb08a, roughness: 0.8 }),
-  new THREE.MeshPhysicalMaterial({ map: oakEdge, roughness: 0.62, clearcoat: 0.12, clearcoatRoughness: 0.55, color: 0xf2ece4 }),
-  oakEnd,
-];
-
-// contact darkening where the shelf meets the wall, above and below it
-function aoTexture() {
-  const c = document.createElement('canvas');
-  c.width = 4; c.height = 256;
-  const g = c.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, 256);
-  gr.addColorStop(0, 'rgba(0,0,0,0.6)'); gr.addColorStop(0.35, 'rgba(0,0,0,0.18)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = gr; g.fillRect(0, 0, 4, 256);
-  return new THREE.CanvasTexture(c);
-}
-const aoMat = new THREE.MeshBasicMaterial({
-  map: aoTexture(), depthWrite: false, transparent: false, opacity: 0.55,
-  blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
-});
 
 // ---------------------------------------------------------------- state
 let mode = 'boot';           // boot | shelf | opening | open | closing
@@ -286,6 +93,7 @@ let canisters = [];
 let active = null, hover = null, hoverSeg = null;
 const rolls = new Map(), photos = new Map();
 const L = { cols: 0, rows: 0, bounds: null, planks: [] };
+const still = { t: 99 };      // seconds since you last moved; the breeze and the controls go by it
 const view = { pos: new THREE.Vector3(), target: new THREE.Vector3() };
 const par = { x: 0, y: 0, tx: 0, ty: 0 };
 const stage = new THREE.Vector3();
@@ -295,12 +103,13 @@ let clock = 0;
 
 // ---------------------------------------------------------------- tweens & loop
 const tweens = new Set();
+let hurry = 1;        // the prologue runs this many times faster once you want to get on
 function tween(dur, fn, { delay = 0, ease: e = x => x } = {}) {
   return new Promise(res => { tweens.add({ t: -delay, dur, fn, e, res }); kick(); });
 }
 function stepTweens(dt) {
   for (const tw of [...tweens]) {
-    tw.t += dt;
+    tw.t += dt * hurry;
     if (tw.t < 0) continue;
     const k = Math.min(1, tw.t / tw.dur);
     tw.fn(tw.e(k), k);
@@ -316,7 +125,7 @@ function kick() {
   requestAnimationFrame(loop);
 }
 function loop(t) {
-  if (frozen) { running = false; return; }
+  if (frozen || (document.hidden && !recorder.on)) { running = false; return; }
   const dt = clamp((t - lastT) / 1000, 0.0001, 0.05);
   lastT = t;
   let moving = false;
@@ -330,8 +139,11 @@ function loop(t) {
   if (tweens.size || awake > 0) requestAnimationFrame(loop);
   else running = false;
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(); });
+
+let shadowsDirty = true;
 function render() {
-  if (mode !== 'open') renderer.shadowMap.needsUpdate = true;
+  if (shadowsDirty) { renderer.shadowMap.needsUpdate = true; shadowsDirty = false; }
   renderer.render(scene, camera);
 }
 
@@ -349,7 +161,7 @@ function layout(force = false) {
   });
   for (const p of L.planks) { scene.remove(p); p.geometry.dispose(); }
   L.planks = [];
-  const w = cols * SLOT + 4.2;
+  const w = 110;                               // past both sides of any window
   const ao = (pw, ph, x, y, z, rx, flip) => {
     const m = new THREE.Mesh(new THREE.PlaneGeometry(pw, ph), aoMat);
     m.position.set(x, y, z);
@@ -360,22 +172,21 @@ function layout(force = false) {
   };
   for (let r = 0; r < rows; r++) {
     const y = r * SHELF_GAP;
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, PLANK_T, PLANK_D), plankMats);
-    m.position.set(0, y - PLANK_T / 2, WALL_Z + PLANK_D / 2);
-    m.castShadow = m.receiveShadow = true;
+    const m = makePlank(renderer, ENV, w, r);
+    m.position.set(0, y, WALL_Z);
     scene.add(m);
     L.planks.push(m);
-    ao(w, 1.3, 0, y + 0.003, WALL_Z + 0.65, -Math.PI / 2, false);   // on the shelf, against the wall
-    ao(w, 1.1, 0, y + 0.55, WALL_Z + 0.003, 0, true);              // on the wall, just above the shelf
-    ao(w, 1.6, 0, y - PLANK_T - 0.8, WALL_Z + 0.003, 0, false);    // on the wall, under the shelf
+    ao(w, 1.5, 0, y + 0.003, WALL_Z + 0.75, -Math.PI / 2, false);   // on the shelf, against the wall
+    ao(w, 1.3, 0, y + 0.65, WALL_Z + 0.004, 0, true);              // on the wall, just above the shelf
+    ao(w, 2.4, 0, y - PLANK_T - 1.2, WALL_Z + 0.004, 0, false);    // on the wall, under the shelf
   }
   const top = (rows - 1) * SHELF_GAP;
-  L.bounds = { x0: -w / 2 + 1.6, x1: w / 2 - 1.6, y0: -2.3, y1: top + 5.4 };
-  sun.target.position.set(0, top / 2 + 1, 0);
-  sun.position.copy(sun.target.position).addScaledVector(SUN_DIR, 115);
+  L.bounds = { x0: -cols * SLOT / 2 - 0.5, x1: cols * SLOT / 2 + 0.5, y0: -2.3, y1: top + 5.3 };
+  sun.aim(tmp.set(0, top / 2 + 1, 0));
   // the light table sits on the sun's axis, so the opened can is lit cleanly by the same window
-  stage.copy(sun.target.position).addScaledVector(SUN_DIR, 18);
+  stage.copy(sun.light.target.position).addScaledVector(SUN_DIR, 18);
   stage.y -= FILM_YC;
+  shadowsDirty = true;
   return true;
 }
 
@@ -392,20 +203,24 @@ function shelfView() {
   return { target, pos: target.clone().add(new THREE.Vector3(0, Math.sin(el) * dist, Math.cos(el) * dist)) };
 }
 
+// the strip a little under two fifths of the height, the can standing at the right
 function openView() {
   const aspect = innerWidth / innerHeight;
   const t = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-  const visH = FILM_W / 0.335, dist = visH / 2 / t, visW = visH * aspect;
-  const target = new THREE.Vector3(stage.x - visW * 0.33, stage.y + FILM_YC + 0.12, stage.z + 0.95);
+  const visH = FILM_W / 0.372, dist = visH / 2 / t, visW = visH * aspect;
+  const target = new THREE.Vector3(stage.x - visW * 0.352, stage.y + FILM_YC - 0.12, stage.z + 0.95);
   const el = 0.075;
-  return { target, visW, pos: target.clone().add(new THREE.Vector3(0, Math.sin(el) * dist, Math.cos(el) * dist)) };
+  return { target, visW, visH, pos: target.clone().add(new THREE.Vector3(0, Math.sin(el) * dist, Math.cos(el) * dist)) };
 }
 
+// the box runs off the left edge and ends out of sight behind the can, whose far side stands against the dark
 function placePanel(v) {
-  const w = v.visW * 1.7 + 24, h = FILM_W + 3.6;
-  panel.position.set(v.target.x - 6, stage.y + FILM_YC, stage.z - 2.6);
-  panel.scale.set(w, h, 1);
-  panel.material.uniforms.uSize.value.set(w, h);
+  const back = 2.6, k = 1.07, right = stage.x + 0.95, left = v.target.x - v.visW * 0.5 * k - 3;
+  const w = right - left, h = FILM_W + 1.2, pad = 9;
+  panel.position.set((left + right) / 2, stage.y + FILM_YC - 0.13, stage.z - back);
+  panel.scale.set(w + pad * 2, h + pad * 2, 1);
+  panel.material.uniforms.uSize.value.set(w + pad * 2, h + pad * 2);
+  panel.material.uniforms.uBox.value.set(0, 0, w / 2, h / 2);
 }
 
 function resize() {
@@ -413,12 +228,12 @@ function resize() {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   const s = renderer.getDrawingBufferSize(new THREE.Vector2());
-  backdrop.material.uniforms.uRes.value.copy(s);
-  veil.material.uniforms.uRes.value.copy(s);
+  dusk.resize(s);
   if (!canisters.length) return;
   layout();
   if (mode === 'shelf' || mode === 'boot') Object.assign(view, shelfView());
   else if (mode === 'open') {
+    shootShelf(true);
     const v = openView();
     view.pos.copy(v.pos); view.target.copy(v.target);
     placePanel(v);
@@ -430,30 +245,54 @@ addEventListener('resize', resize);
 
 // ---------------------------------------------------------------- per-frame
 const tmp = new THREE.Vector3();
+// a sprung value: o[key] heads for `to` and may run past it a little; true while it still moves
+function spring(o, key, to, k, c, dt) {
+  const V = o.vel ||= {}, x = o[key] || 0, v = V[key] || 0;
+  if (Math.abs(to - x) < 1e-4 && Math.abs(v) < 1e-3) { o[key] = to; V[key] = 0; return false; }
+  V[key] = v + ((to - x) * k - v * c) * dt;
+  o[key] = x + V[key] * dt;
+  return true;
+}
+
+let envTurn = 0;       // the prologue walks the window round the first can
 function step(dt) {
   clock += dt;
+  still.t += dt;
   let moving = false;
+  if (tweens.size && mode !== 'open') shadowsDirty = true;
   stepTweens(dt);
 
   for (const c of canisters) {
-    if (c !== active) {
-      const l = c.lift, tu = c.turn;
-      c.lift = damp(c.lift, c.tLift ?? 0, 11, dt);
-      c.turn = damp(c.turn, c.tTurn ?? 0, 8, dt);
-      c.tilt = damp(c.tilt, 0, 8, dt);
-      if (Math.abs(c.lift - l) + Math.abs(c.turn - tu) > 1e-5) moving = true;
+    if (c !== active && !c.held) {
+      let m = spring(c, 'lift', c.tLift ?? 0, 150, 16.5, dt);
+      m = spring(c, 'out', c.tOut ?? 0, 120, 16, dt) || m;
+      if (c.drag) {                            // in the hand: it follows the pointer, then spins on by itself
+        c.spun = lerp(c.spun, (c.drag.to - c.turn) / dt, 0.3);
+        c.turn = c.drag.to; m = true;
+      } else if (c.spun && clock < c.spunTill) {
+        c.turn += c.spun * dt; c.spun *= Math.exp(-dt * 2.2); m = true;
+      } else {
+        if (c.spun) { c.spun = 0; c.turn = Math.atan2(Math.sin(c.turn), Math.cos(c.turn)); rest(c); if (hover === c) { hover = null; setHover(c); } }
+        m = spring(c, 'turn', c.tTurn ?? 0, 70, 12, dt) || m;
+      }
+      m = spring(c, 'tilt', 0, 120, 12, dt) || m;
+      if (spring(c.film, 'p', c.tP ?? STUB.p, 60, 11, dt)) { c.spin -= (c.film.vel.p * dt) / 0.52; c.film.update(); m = true; }
+      if (m) moving = shadowsDirty = true;
     }
     c.apply();
   }
 
   const px = par.x, py = par.y;
-  const k = mode === 'shelf' || mode === 'boot' ? 1 : 0.25;
+  const k = mode === 'shelf' ? 1 : mode === 'boot' || mode === 'closing' ? 0 : 0.25;
   par.x = damp(par.x, par.tx * k, 3.5, dt);
   par.y = damp(par.y, par.ty * k, 3.5, dt);
   if (Math.abs(par.x - px) + Math.abs(par.y - py) > 1e-5) moving = true;
   camera.position.copy(view.pos).add(tmp.set(par.x * 1.6, -par.y * 0.9, 0));
   camera.lookAt(tmp.set(par.x * 0.4, -par.y * 0.25, 0).add(view.target));
-  scene.environmentRotation.y = par.x * 0.5;
+  scene.environmentRotation.y = par.x * 0.5 + envTurn;
+
+  // the leaves outside stir while someone is about
+  if (!CALM && light.day > 0.05 && sun.step(dt, still.t < 7 ? 1 : 0)) moving = true;
 
   if (active) {
     const L = active.film.lut, t = damp(L.t.value, lutTarget, 9, dt);
@@ -478,6 +317,9 @@ function step(dt) {
       const P = pull;
       if (!P.drag && clock - P.lastInput > 0.14) P.target = damp(P.target, clamp(P.target, P.min, P.max), 7, dt);
       f.p = damp(f.p, P.target, P.drag ? 24 : 8.5, dt);
+      // pulled past its end the film goes taut and leans the can over; let go and it rights itself
+      const over = f.p - clamp(f.p, P.min, P.max);
+      if (spring(active, 'tilt', clamp(over * 0.021, -0.05, 0.05) + clamp((f.p - P.lastP) / dt, -40, 40) * 0.0005, 210, 15, dt)) moving = true;
     }
     const dp = f.p - pull.lastP, v = dp / dt;
     pull.lastP = f.p;
@@ -510,6 +352,20 @@ function step(dt) {
   if (mode !== 'open') placeTags();
   return moving;
 }
+
+// Someone is about: the breeze gets up, the controls show. A few seconds without a move and the controls
+// fade back, unless the pointer rests on one or something is being typed or chosen.
+let idleTimer = 0;
+function wake() {
+  still.t = 0;
+  document.body.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    if (document.querySelector('.ui:hover, .ui :hover, .ui:focus-visible, .ui :focus-visible') || document.activeElement?.isContentEditable || simOpen || mode === 'boot') return wake();
+    document.body.classList.add('idle');
+  }, 2800);
+}
+for (const ev of ['pointermove', 'pointerdown', 'wheel', 'keydown']) addEventListener(ev, wake, { passive: true, capture: true });
 
 // ---------------------------------------------------------------- DOM: shelf tags
 const proj = new THREE.Vector3();
@@ -616,12 +472,33 @@ function pick(x, y, objs) {
 }
 const canisterAt = (x, y) => pick(x, y, canisters.map(c => c.hit))?.object.userData.canister || null;
 
+// a can under the pointer comes up and forward a little, turns its lip towards you and lets out some film
 function setHover(c) {
   if (hover === c) return;
-  if (hover) { hover.tLift = 0; hover.tTurn = 0; hover.tag.classList.remove('hot'); }
+  const old = hover;
   hover = c;
-  if (c) { c.tLift = 0.34; c.tTurn = -0.38; c.tag.classList.add('hot'); }
+  if (old) { old.tag.classList.remove('hot'); if (!old.drag && !old.spun) rest(old); }
+  if (c) {
+    c.tag.classList.add('hot');
+    if (!c.drag && !c.spun) Object.assign(c, { tLift: 0.3, tOut: 0.55, tTurn: -0.34, tP: STUB.p + 0.7 });
+    sound.brush();
+  }
   canvas.className = c ? 'hand' : '';
+  kick();
+}
+function rest(c) { Object.assign(c, { tLift: 0, tOut: 0, tTurn: 0, tP: STUB.p }); }
+
+// turning a can in the hand: it leaves the shelf, draws its film in, and follows the pointer round
+function grab(c, x) {
+  Object.assign(c, { tLift: 0.55, tOut: 2.3, tP: 1.15, spun: 0, drag: { x, from: c.turn, to: c.turn } });
+  canvas.className = 'grabbing';
+  kick();
+}
+function letGo(c) {
+  c.drag = null;
+  c.spun = clamp(c.spun || 0, -14, 14) || 1e-3;
+  c.spunTill = clock + 1.5;
+  canvas.className = hover === c ? 'hand' : '';
   kick();
 }
 
@@ -731,7 +608,7 @@ function fillRollUI() {
   document.documentElement.style.setProperty('--accent', s.accent);
   $('#rollBrand').textContent = s.brand;
   $('#rollName').textContent = r.name;
-  $('#rollStock').innerHTML = `<b>${s.title}</b> &nbsp;·&nbsp; ISO ${s.iso} &nbsp;·&nbsp; ${s.process} &nbsp;·&nbsp; ${KIND_LABEL[s.kind]} &nbsp;·&nbsp; 135`;
+  $('#rollStock').innerHTML = `<b>${s.title}</b><i></i>ISO ${s.iso}<i></i>${s.process}<i></i>${KIND_LABEL[s.kind]}<i></i><span id="room"></span>`;
   refreshRoom();
 }
 
@@ -739,8 +616,47 @@ function refreshRoom() {
   if (!active) return;
   const n = rolls.get(active.stock.id).photoIds.length, left = EXPOSURES - n;
   $('#tot').textContent = String(n).padStart(2, '0');
-  $('#room').textContent = left > 0 ? `余 ${left}` : '已满';
+  $('#room').textContent = `${n}/${EXPOSURES}`;
   $('#load').disabled = left <= 0;
+}
+
+// the picture of the shelf that stays behind the light table (room.js, Dusk), without the can that has
+// left it. `fresh` takes it from the shelf's own viewpoint in daylight, whatever is going on now.
+function shootShelf(fresh = false) {
+  const was = { pos: camera.position.clone(), rot: camera.quaternion.clone(), light: { ...light }, panel: panel.visible };
+  if (fresh) {
+    const v = shelfView();
+    camera.position.copy(v.pos); camera.lookAt(v.target);
+    setLight({ day: 1, table: 0, mirror: 1, bounce: 1 });
+  }
+  if (active) active.root.visible = false;
+  panel.visible = false;
+  camera.updateMatrixWorld();
+  renderer.shadowMap.needsUpdate = true;
+  dusk.shoot(renderer, scene, camera);
+  if (active) active.root.visible = true;
+  panel.visible = was.panel;
+  camera.position.copy(was.pos); camera.quaternion.copy(was.rot);
+  setLight(was.light);
+  shadowsDirty = true;
+}
+const DUSK = { day: 0.4, mirror: 0.86, dim: 0.082, blur: 0.034 };
+// k 0..1: the house lights go down and the shelf slips out of focus
+function setDusk(k) {
+  const u = dusk.u;
+  u.uBlur.value = DUSK.blur * smooth(0, 0.9, k);
+  u.uDim.value = lerp(1, DUSK.dim, ease.sine(k));
+  setLight({ day: lerp(1, DUSK.day, k), mirror: lerp(1, DUSK.mirror, k), bounce: 1 });
+}
+function setTable(k) {
+  panel.material.uniforms.uOn.value = k;
+  dusk.u.uGlow.value = k;
+  setLight({ table: smooth(0.15, 1, k) });
+}
+// CSS and the window's own buttons follow the light in the room
+function setNight(on) {
+  document.body.classList.toggle('night', on);
+  window.anhe?.titlebar(on);
 }
 
 async function openRoll(c) {
@@ -748,11 +664,13 @@ async function openRoll(c) {
   mode = 'opening';
   sound.ensure();
   setHover(null);
+  for (const o of canisters) { o.drag = null; o.spun = 0; }
   c.tag.classList.remove('hot');
   active = c;
   hoverSeg = null;
   canvas.className = '';
-  document.body.classList.add('in-roll');
+  shootShelf();
+  document.body.classList.add('in-roll', 'carry');
   c.setStage(true);
   c.film.setOrder(20, 21);
   c.film.setCasts(false);
@@ -762,33 +680,41 @@ async function openRoll(c) {
   $('#roll').hidden = false;
   const v0 = { pos: view.pos.clone(), target: view.target.clone() }, v1 = openView();
   placePanel(v1);
-  veil.visible = panel.visible = true;
+  const a0 = dusk.u.uAlpha;
+  a0.value = 0;
+  setTable(0);
+  dusk.mesh.visible = panel.visible = true;
   const from = c.root.position.clone(), to = stage.clone();
   const mid = from.clone().lerp(to, 0.5).add(new THREE.Vector3(0, 2.2, 0));
-  const turn0 = c.turn, lift0 = c.lift;
-  const f = c.film;
+  const turn0 = c.turn, lift0 = c.lift, out0 = c.out;
+  const f = c.film, p00 = f.p;
+  c.vel = {}; f.vel = {};
   pull.lastP = f.p;
   sound.lift();
 
-  tween(0.9, e => { panel.material.uniforms.uAlpha.value = e; }, { delay: 0.6, ease: ease.out });
-  await tween(1.2, (e, k) => {
+  tween(1.15, e => setTable(e), { delay: 0.72, ease: ease.sine }).then(() => {});
+  setTimeout(() => setNight(true), 260);
+  await tween(1.25, (e, k) => {
     const a = (1 - e) * (1 - e), b = 2 * (1 - e) * e, d = e * e;
     c.root.position.set(from.x * a + mid.x * b + to.x * d, from.y * a + mid.y * b + to.y * d, from.z * a + mid.z * b + to.z * d);
     c.lift = lift0 * (1 - e);
-    c.grounded = Math.max(1 - smooth(0, 0.1, k), smooth(0.86, 1, k));
-    c.turn = lerp(turn0, Math.PI, ease.inOut(smooth(0.06, 0.94, k)));
+    c.out = out0 * (1 - e);
+    f.p = lerp(p00, STUB.p, smooth(0, 0.4, k));
+    c.grounded = 1 - smooth(0, 0.1, k);
+    c.turn = lerp(turn0, Math.PI, ease.sine(smooth(0, 0.92, k)));
     c.tilt = -Math.sin(Math.PI * e) * 0.07;
     view.pos.lerpVectors(v0.pos, v1.pos, e);
     view.target.lerpVectors(v0.target, v1.target, e);
-    veil.material.uniforms.uAlpha.value = smooth(0, 0.55, k) * 0.984;
-  }, { ease: ease.inOut });
+    a0.value = smooth(0, 0.1, k);              // the picture takes the shelf's place before it can be seen to move
+    setDusk(smooth(0.02, 0.7, k));
+  }, { ease: ease.carry });
   sound.land();
-  tween(0.5, e => { c.tilt = Math.sin(e * Math.PI * 2) * 0.012 * (1 - e); });
+  tween(0.5, e => { if (mode === 'opening') c.tilt = Math.sin(e * Math.PI * 2) * 0.012 * (1 - e); });
 
   measure();
-  setTimeout(() => $('#roll').classList.add('on'), 650);
+  setTimeout(() => $('#roll').classList.add('on'), 560);
   // a short tug, then the long draw
-  await tween(0.2, e => { f.p = lerp(STUB.p, STUB.p + 0.7, e); c.root.position.x = to.x - Math.sin(e * Math.PI) * 0.06; }, { ease: ease.out, delay: 0.08 });
+  await tween(0.2, e => { f.p = lerp(STUB.p, STUB.p + 0.7, e); c.root.position.x = to.x - Math.sin(e * Math.PI) * 0.06; }, { ease: ease.out, delay: 0.04 });
   const p0 = f.p, pEnd = pull.start;
   await tween(clamp(1.1 + (pEnd - p0) * 0.03, 1.2, 1.9), (e, k) => {
     const g = glide(k);
@@ -798,14 +724,16 @@ async function openRoll(c) {
     f.shape.curlLen = lerp(STUB.curlLen, 7, g);
     f.setProcessed(smooth(0, 0.6, g));
   });
+  c.tilt = 0;
   pull.target = f.p;
   mode = 'open';
+  wake();
   filmHover(lastPointer.x, lastPointer.y);
 }
 
 async function closeRoll() {
   if (mode !== 'open' || lightbox.isOpen) return;
-  closeSimPanel();
+  closeFilms();
   dropPrints(printGroup(active));
   mode = 'closing';
   hoverSeg = null;
@@ -814,6 +742,7 @@ async function closeRoll() {
   $('#roll').classList.remove('on');
   const c = active, f = c.film, p0 = f.p, s0 = { ...f.shape };
   c.tag.classList.add('away');
+  shootShelf(true);          // from where the camera will end up, so picture and shelf can change places unseen
 
   // 1 · wind the film back in. The leader's curl, the exit bend and the raw-film tint follow how much
   // film is still out, so the tongue curls up as it reaches the lip rather than on a timer; meanwhile
@@ -830,7 +759,7 @@ async function closeRoll() {
     f.shape.curl = lerp(s0.curl, STUB.curl, n * n);
     f.shape.curlLen = lerp(s0.curlLen, STUB.curlLen, n);
     f.setProcessed(1 - n);
-    panel.material.uniforms.uAlpha.value = 1 - smooth(0.25, 0.7, k);
+    setTable(1 - smooth(0.3, 0.86, k));
     if (k <= 0.8) {
       const m = ease.sine(k / 0.8);
       view.pos.lerpVectors(v0.pos, vA.pos, m);
@@ -838,35 +767,41 @@ async function closeRoll() {
     }
   });
 
-  // 2 · lift off while the last of the leader is still going in, and carry the can home. The shelf
-  // comes up out of the fog early so you can see where it is headed; the shelved tags follow.
-  const hover = c.slot.clone().add(new THREE.Vector3(0, 0, 1.4)), HOVER = 1.0;
+  // 2 · lift off while the last of the leader is still going in, and carry the can home. The house lights
+  // come up and the shelf comes back into focus early, so you can see where it is headed; the shelved
+  // tags follow.
+  const over = c.slot.clone().add(new THREE.Vector3(0, 0, 1.4)), HOVER = 1.0;
   let B = null;
   const carried = tween(1.2, (e, k) => {
     if (!B) {
-      B = { pos: view.pos.clone(), target: view.target.clone(), v1: shelfView(), from: c.root.position.clone() };
-      B.mid = B.from.clone().lerp(hover, 0.45).add(new THREE.Vector3(0, 2.4, 0));
+      B = { pos: view.pos.clone(), target: view.target.clone(), v1: shelfView(), from: c.root.position.clone(), tilt: c.tilt };
+      B.mid = B.from.clone().lerp(over, 0.45).add(new THREE.Vector3(0, 2.4, 0));
+      c.vel = {};
       sound.lift();
     }
     const a = (1 - e) * (1 - e), b = 2 * (1 - e) * e, d = e * e;
-    c.root.position.set(B.from.x * a + B.mid.x * b + hover.x * d, B.from.y * a + B.mid.y * b + hover.y * d, B.from.z * a + B.mid.z * b + hover.z * d);
+    c.root.position.set(B.from.x * a + B.mid.x * b + over.x * d, B.from.y * a + B.mid.y * b + over.y * d, B.from.z * a + B.mid.z * b + over.z * d);
     c.lift = HOVER * smooth(0, 0.6, k);
-    c.grounded = 1 - smooth(0, 0.12, k);
+    c.grounded = 0;
     c.turn = lerp(Math.PI, 0, ease.inOut(smooth(0.05, 0.9, k)));
     c.tilt = -Math.sin(Math.PI * e) * 0.08;
     view.pos.lerpVectors(B.pos, B.v1.pos, e);
     view.target.lerpVectors(B.target, B.v1.target, e);
-    veil.material.uniforms.uAlpha.value = 0.984 * (1 - smooth(0.08, 0.7, k));
-    if (k > 0.3) document.body.classList.remove('in-roll');
+    setDusk(1 - smooth(0.02, 0.8, k));
+    dusk.u.uAlpha.value = 1 - smooth(0.9, 1, k);
+    if (k > 0.16 && document.body.classList.contains('night')) setNight(false);
+    if (k > 0.45) document.body.classList.remove('in-roll');
+    if (k > 0.86) document.body.classList.remove('carry');      // the tags hang on the real shelf: not before the camera is there
   }, { ease: ease.inOut, delay: R * 0.8 });
   await Promise.all([rewound, carried]);
-  veil.visible = panel.visible = false;
+  dusk.mesh.visible = panel.visible = false;
+  setTable(0); setDusk(0);
   c.setStage(false);
 
   // 3 · set it down: back over the shelf, then down onto it, with a little rock as it settles
   let landed = false;
   await tween(0.62, (e, k) => {
-    c.root.position.z = lerp(hover.z, c.slot.z, ease.out(Math.min(1, k / 0.7)));
+    c.root.position.z = lerp(over.z, c.slot.z, ease.out(Math.min(1, k / 0.7)));
     c.lift = HOVER * (1 - smooth(0.12, 0.82, k)) ** 1.6;
     c.grounded = smooth(0.2, 0.82, k);
     c.tilt = k < 0.82 ? 0 : Math.sin((k - 0.82) / 0.18 * Math.PI * 2) * 0.014 * (1 - (k - 0.82) / 0.18);
@@ -879,17 +814,18 @@ async function closeRoll() {
     }
   });
   c.root.position.copy(c.slot);
-  c.lift = c.tLift = 0; c.tTurn = 0; c.tilt = 0; c.grounded = 1;
+  Object.assign(c, { lift: 0, out: 0, turn: 0, tilt: 0, grounded: 1, vel: {} });
+  rest(c);
   f.setOrder(1, 2);
   Object.assign(f.shape, { rest: EXIT_HEADING, curl: STUB.curl, curlLen: STUB.curlLen, flutter: 0 });
-  f.p = STUB.p;
+  f.p = STUB.p; f.vel = {};
   f.release();
   f.setProcessed(0);
   f.setCasts(true);
-  veil.visible = panel.visible = false;
   $('#roll').hidden = true;
   active = null;
   mode = 'shelf';
+  shadowsDirty = true;
   syncNames();
   const h = canisterAt(lastPointer.x, lastPointer.y);
   if (h) setHover(h);
@@ -905,8 +841,10 @@ function simTexture(id) {
 const rollSim = c => simOf(rolls.get(c.stock.id), c.stock.id);
 
 // how strongly a roll's film is laid over its pictures (the 浓度 slider), 0..1
-const DEFAULT_AMT = 0.7;
+const DEFAULT_AMT = 0.85;
 const rollAmt = c => rolls.get(c.stock.id)?.simAmt ?? DEFAULT_AMT;
+
+const isBW = id => +(simById(id).group === 'bw');
 
 // a roll's film: its base, ink and edge text on the strip right away, its LUT once that has loaded, and
 // SpektraLab's prints of its frames as the darkroom makes them
@@ -918,6 +856,7 @@ function applySim(c) {
   simTexture(sim.id).then(t => {
     if (rollSim(c) !== sim) return;
     c.film.lut.a.value = t;
+    c.film.lut.mono.value.x = isBW(sim.id);
     c.film.lut.t.value = 0;
     kick();
   });
@@ -939,11 +878,13 @@ function printStrip() {
   });
 }
 
-// the roll head's line: the film, and its strength slider when there is a film
+// the button at the foot of the table: the film the roll is printed on
+const barePrefix = /^(Kodak|Fujifilm|Ilford) /;
 function showSim() {
   const sim = rollSim(active);
-  $('#simName').textContent = sim.name;
-  $('#simAmt').hidden = sim.id === 'none';
+  $('#simPick').style.setProperty('--film', sim.id === 'none' ? 'transparent' : sim.base);
+  $('#simName').textContent = sim.name.replace(barePrefix, '');
+  $('#simAmt').classList.toggle('off', sim.id === 'none');
   setAmtUI(rollAmt(active));
 }
 function setAmtUI(v) {
@@ -971,14 +912,15 @@ for (const el of document.querySelectorAll('.amt input')) {
   for (const ev of ['pointerdown', 'click', 'wheel']) el.closest('.amt').addEventListener(ev, e => e.stopPropagation());
 }
 
-// the picker. Opening it lays the strip out developed; hovering a film shows it on the strip (the LUT's
-// B slot fades in over A); choosing one makes it the roll's. Each film's swatch is the roll's first
-// frame, through the LUT at once and then as SpektraLab prints it.
-const simPanel = $('#simPanel');
+// the picker: a reel of every film along the foot of the table, clear of the strip, each one a print of the
+// roll's first frame. Opening it lays the strip out developed; pointing at a film shows it on the strip (the
+// LUT's B slot fades in over A); choosing one makes it the roll's.
+const films = $('#films'), reelEl = films.querySelector('.reel');
 let simOpen = false, simHover = null, lutTarget = 0;
 
-function developAll(on) {
+function developAll(on, now = false) {
   const segs = active.film.segs.filter(s => s.kind === 'frame');
+  if (now) { for (const s of segs) s.uniforms.uSat.value = on || s.photo.color ? 1 : 0; return; }
   const from = segs.map(s => s.uniforms.uSat.value);
   tween(0.6, e => segs.forEach((s, i) => { s.uniforms.uSat.value = lerp(from[i], on || s.photo.color ? 1 : 0, e); }), { ease: ease.sine });
 }
@@ -999,27 +941,35 @@ async function previewSource(p) {
   return g.getImageData(0, 0, 144, 96);
 }
 
-async function openSimPanel() {
+async function openFilms() {
   if (simOpen || mode !== 'open' || lightbox.isOpen) return;
   simOpen = true;
-  const cur = rollSim(active);
-  simPanel.innerHTML = GROUPS.map(([g, label]) => `<section><h4>${label}</h4><div class="opts">${SIMS.filter(s => s.group === g).map(s =>
-    `<button class="opt${s.id === cur.id ? ' on' : ''}" data-id="${s.id}"><canvas width="288" height="192"></canvas><span>${s.name}</span>${s.note ? `<small>${s.note}</small>` : ''}</button>`).join('')}</div></section>`).join('');
-  simPanel.hidden = false;
-  requestAnimationFrame(() => simPanel.classList.add('on'));
-  $('#simPick').classList.add('open');
+  const cur = rollSim(active), by = ['none', ...GROUPS.map(g => g[0]).filter(g => g !== 'none')];
+  const card = s => {
+    const [, brand, name] = /^(Kodak|Fujifilm|Ilford|CineStill)? ?(.*)$/.exec(s.name);
+    return `<button class="film${s.id === cur.id ? ' on' : ''}" data-id="${s.id}" data-group="${s.group}" aria-pressed="${s.id === cur.id}"><canvas width="312" height="208"></canvas><small>${brand || '&nbsp;'}</small><span>${name}</span></button>`;
+  };
+  reelEl.innerHTML = by.map(g => `<div class="lot" data-group="${g}">${SIMS.filter(s => s.group === g).map(card).join('')}</div>`).join('');
+  films.querySelector('.groups').innerHTML = GROUPS.filter(g => g[0] !== 'none').map(([g, name]) => `<button data-group="${g}">${name}</button>`).join('');
+  films.hidden = false;
+  document.body.classList.add('picking');
+  requestAnimationFrame(() => films.classList.add('on'));
+  const on = reelEl.querySelector('.on');
+  if (on) reelEl.scrollLeft = on.offsetLeft - (reelEl.clientWidth - on.offsetWidth) / 2;
+  markGroup();
   developAll(true);
   const p = previewPhoto(), src = await previewSource(p);
-  const opts = [...simPanel.querySelectorAll('.opt')];
+  const opts = [...reelEl.querySelectorAll('.film')], near = b => Math.abs(b.offsetLeft - (on?.offsetLeft || 0));
+  opts.sort((a, b) => near(a) - near(b));      // the ones in view first
   for (const b of opts) {
     const lut = await lutData(b.dataset.id);
     if (!simOpen) return;
     const c = new OffscreenCanvas(144, 96);
     c.getContext('2d').putImageData(new ImageData(gradePixels(src.data, lut), 144, 96), 0, 0);
-    b.querySelector('canvas').getContext('2d').drawImage(c, 0, 0, 288, 192);
+    b.querySelector('canvas').getContext('2d').drawImage(c, 0, 0, 312, 208);
+    b.classList.add('ready');
   }
   // then each as SpektraLab prints it, the roll's own film first
-  opts.sort((a, b) => (b.dataset.id === cur.id) - (a.dataset.id === cur.id));
   for (const b of opts) {
     if (b.dataset.id === 'none') {
       const im = await loadImg(p.demo || store.photoUrls(p).thumbUrl);
@@ -1028,19 +978,28 @@ async function openSimPanel() {
     }
     printOf(p, b.dataset.id, 'p', { prio: 2 }).then(async url => {
       const im = url && await loadImg(url);
-      if (im && simOpen && b.isConnected) { b.classList.add('printed'); cover(b.querySelector('canvas').getContext('2d'), im); }
+      if (im && simOpen && b.isConnected) cover(b.querySelector('canvas').getContext('2d'), im);
     });
   }
 }
 
-function closeSimPanel() {
+// the group whose films are at the middle of the reel
+function markGroup() {
+  const mid = reelEl.scrollLeft + reelEl.clientWidth / 2, end = reelEl.scrollLeft + reelEl.clientWidth >= reelEl.scrollWidth - 4;
+  let cur = reelEl.children[1];
+  if (end) cur = reelEl.lastElementChild;
+  else if (reelEl.scrollLeft > 4) for (const l of reelEl.children) if (l.offsetLeft <= mid) cur = l;
+  for (const b of films.querySelectorAll('.groups button')) b.setAttribute('aria-pressed', b.dataset.group === cur?.dataset.group);
+}
+
+function closeFilms() {
   if (!simOpen) return;
   simOpen = false;
   simHover = null;
   lutTarget = 0;
-  simPanel.classList.remove('on');
-  $('#simPick').classList.remove('open');
-  setTimeout(() => { if (!simOpen) simPanel.hidden = true; }, 260);
+  films.classList.remove('on');
+  document.body.classList.remove('picking');
+  setTimeout(() => { if (!simOpen) films.hidden = true; }, 320);
   if (active) developAll(false);
   kick();
 }
@@ -1052,6 +1011,7 @@ async function previewSim(id) {
   const t = await simTexture(id);
   if (simHover !== id || !active) return;
   active.film.lut.b.value = t;
+  active.film.lut.mono.value.y = isBW(id);
   lutTarget = 1;
   kick();
 }
@@ -1063,6 +1023,7 @@ async function chooseSim(id) {
   store.put('rolls', roll);
   const t = await simTexture(id);
   c.film.lut.a.value = t;
+  c.film.lut.mono.value.x = isBW(id);
   c.film.lut.t.value = 0;
   lutTarget = 0;
   simHover = null;
@@ -1070,15 +1031,42 @@ async function chooseSim(id) {
   c.film.setSim(id);
   buildFilm();
   showSim();
-  closeSimPanel();
+  for (const b of reelEl.querySelectorAll('.film')) { b.classList.toggle('on', b.dataset.id === id); b.setAttribute('aria-pressed', b.dataset.id === id); }
+  if (simOpen) developAll(true, true);
   kick();
 }
 
-$('#simPick').addEventListener('click', e => { e.stopPropagation(); simOpen ? closeSimPanel() : openSimPanel(); });
-simPanel.addEventListener('pointerover', e => { const b = e.target.closest('.opt'); if (b) previewSim(b.dataset.id); });
-simPanel.addEventListener('pointerleave', () => previewSim(null));
-simPanel.addEventListener('click', e => { e.stopPropagation(); const b = e.target.closest('.opt'); if (b) chooseSim(b.dataset.id); });
-addEventListener('pointerdown', e => { if (simOpen && !e.target.closest('#simPanel, #simPick')) closeSimPanel(); }, true);
+$('#simPick').addEventListener('click', e => { e.stopPropagation(); simOpen ? closeFilms() : openFilms(); });
+reelEl.addEventListener('pointerover', e => { const b = e.target.closest('.film'); if (b && !reelDrag?.moved) previewSim(b.dataset.id); });
+reelEl.addEventListener('pointerleave', () => previewSim(null));
+reelEl.addEventListener('click', e => { e.stopPropagation(); const b = e.target.closest('.film'); if (b && !reelDrag?.moved) chooseSim(b.dataset.id); });
+reelEl.addEventListener('scroll', markGroup, { passive: true });
+films.querySelector('.groups').addEventListener('click', e => {
+  const g = e.target.closest('button')?.dataset.group, lot = g && reelEl.querySelector(`.lot[data-group="${g}"]`);
+  if (lot) reelEl.scrollTo({ left: lot.offsetLeft - 40, behavior: CALM ? 'auto' : 'smooth' });
+});
+// the reel moves by wheel or by pulling it along
+let reelDrag = null, reelTo = null;
+films.addEventListener('wheel', e => {
+  e.preventDefault(); e.stopPropagation();
+  const d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * (e.deltaMode === 1 ? 16 : 1);
+  const go = reelTo == null;
+  reelTo = clamp((reelTo ?? reelEl.scrollLeft) + d * 1.3, 0, reelEl.scrollWidth - reelEl.clientWidth);
+  const roll = () => {
+    const x = reelEl.scrollLeft, n = x + (reelTo - x) * 0.2;
+    reelEl.scrollLeft = Math.abs(reelTo - n) < 1 ? reelTo : n;
+    if (Math.abs(reelTo - reelEl.scrollLeft) > 1) requestAnimationFrame(roll); else reelTo = null;
+  };
+  if (go) requestAnimationFrame(roll);
+}, { passive: false });
+reelEl.addEventListener('pointerdown', e => { if (e.button === 0) reelDrag = { x: e.clientX, from: reelEl.scrollLeft, moved: false }; });
+addEventListener('pointermove', e => {
+  if (!reelDrag || !(e.buttons & 1)) return;
+  if (Math.abs(e.clientX - reelDrag.x) > 5) { reelDrag.moved = true; previewSim(null); }
+  if (reelDrag.moved) reelEl.scrollLeft = reelDrag.from + reelDrag.x - e.clientX;
+});
+addEventListener('pointerup', () => { if (reelDrag) setTimeout(() => { reelDrag = null; }, 0); });
+addEventListener('pointerdown', e => { if (simOpen && !e.target.closest('#films, #simPick, #simAmt')) closeFilms(); }, true);
 
 // ---------------------------------------------------------------- lightbox
 function frameRect(i) {
@@ -1107,25 +1095,24 @@ function stepFrame(d) {
 }
 
 const lightbox = new Lightbox({
-  onShow: () => { document.body.classList.add('dark'); window.anhe?.titlebar(true); },
-  onHide: () => { document.body.classList.remove('dark'); window.anhe?.titlebar(false); },
+  onShow: () => { document.body.classList.add('dark'); },
+  onHide: () => { document.body.classList.remove('dark'); },
   rectFor: i => frameRect(i),
   onIndex: i => centerFrame(i),
   onColor: it => setColor(it.id, it.color),
   onDelete: it => deletePhoto(it.id),
   onClose: () => filmHover(lastPointer.x, lastPointer.y),
   onMedia: v => sound.media(v),
-  onAmount: (v, save) => setAmt(v, save),
 });
 
 async function openLightbox(seg) {
   const id = active.stock.id, s = active.stock, sim = rollSim(active);
   hoverSeg = null;
   setPreview(null);
-  closeSimPanel();
+  closeFilms();
   centerFrame(seg.index);
   const from = frameRect(seg.index), lut = await lutData(sim.id);
-  lightbox.open(framesOf(id), seg.index, { name: rolls.get(id).name, stock: `${s.brand} ${s.title} · ${KIND_LABEL[s.kind]}` }, from, {
+  lightbox.open(framesOf(id), seg.index, { name: rolls.get(id).name, stock: `${s.brand} ${s.title}` }, from, {
     muted: !sound.on, lut, film: sim, amount: rollAmt(active), grain: grainOf(sim.id), halation: halationOf(sim.id),
     print: (it, prio) => printOf(photos.get(it.id), sim.id, 'l', { prio }),
   });
@@ -1141,7 +1128,7 @@ function setColor(id, color) {
   if (seg) {
     seg.photo.color = color;
     const u = seg.uniforms.uSat, a = u.value;
-    tween(1.0, e => { u.value = lerp(a, color ? 1 : 0, e); }, { ease: ease.sine });
+    tween(1.4, e => { u.value = lerp(a, color ? 1 : 0, e); }, { ease: ease.sine });
   }
 }
 
@@ -1167,7 +1154,7 @@ async function deletePhoto(id) {
   pull.target = clamp(pull.target, pull.min, pull.max);
   refreshRoom(); syncNames();
   pendingDelete = { id, roll: roll.id, at, timer: setTimeout(finalizeDelete, 8000) };
-  toast(`第 ${String(at + 1).padStart(2, '0')} 张已从胶卷剪下`, '撤销', () => {
+  toast(`已剪下 · No. ${String(at + 1).padStart(2, '0')}`, '撤销', () => {
     const pd = pendingDelete;
     if (!pd) return;
     clearTimeout(pd.timer);
@@ -1198,23 +1185,58 @@ function toast(msg, action, fn, sticky) {
   if (!sticky) toastTimer = setTimeout(() => t.classList.remove('on'), action ? 7000 : 3200);
 }
 
+// loaded pictures go into the can: each one lifts off where it was dropped and is drawn into the felt lip,
+// turning edge-on as it goes, while the spool takes it up
+function lipOf(c) {
+  c.root.updateWorldMatrix(true, true);
+  return toScreen(tmp.set(MOUTH.x, FILM_YC, MOUTH.y).applyMatrix4(c.pivot.matrixWorld));
+}
+function feed(c, rec, i, from) {
+  const im = new Image();
+  im.className = 'feed';
+  im.src = store.photoUrls(rec).thumbUrl;
+  const h = 92, w = h * clamp(rec.w / rec.h, 0.6, 1.8);
+  Object.assign(im.style, { width: w + 'px', height: h + 'px' });
+  const to = lipOf(c), a = (i * 2.4) % 6.28, x0 = from.x + Math.cos(a) * 46 - w / 2, y0 = from.y + Math.sin(a) * 30 - h / 2;
+  const end = `translate(${to.x - w / 2}px, ${to.y - h / 2}px) perspective(500px) rotateY(78deg) scale(.42)`;
+  document.body.appendChild(im);
+  const run = im.decode().catch(() => {}).then(() => im.animate([
+    { transform: `translate(${x0}px, ${y0 + 14}px) scale(.86)`, opacity: 0, easing: 'cubic-bezier(.2,.75,.25,1)' },
+    { transform: `translate(${x0}px, ${y0}px) rotate(${(i % 2 ? 1 : -1) * 3}deg)`, opacity: 1, offset: 0.32, easing: 'cubic-bezier(.45,0,.75,.4)' },
+    { transform: end, opacity: 1, offset: 0.94 },
+    { transform: end, opacity: 0 },
+  ], { duration: CALM ? 1 : 820, delay: i * 110, fill: 'both' }).finished);
+  return run.then(() => {
+    im.remove();
+    sound.tick(0.9);
+    if (c === active) return;
+    (c.vel ||= {}).lift = 1.6; (c.film.vel ||= {}).p = -9;      // the can takes it with a nudge
+    const b = c.tag.querySelector('.count b');
+    b.textContent = String(Math.min(EXPOSURES, +b.textContent + 1)).padStart(2, '0');
+    kick();
+  });
+}
+
+let dropPoint = null;
 async function addFiles(files, id) {
   files = files.filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|hif)$/i.test(f.name) || store.isVideo(f));
-  if (!files.length) return toast('没有找到可以装入的照片或视频');
+  const from = dropPoint; dropPoint = null;
+  if (!files.length) return toast('没有照片或视频');
   const roll = rolls.get(id), room = EXPOSURES - roll.photoIds.length;
-  if (room <= 0) return toast(`「${roll.name}」${EXPOSURES} 张已经拍满了`);
+  if (room <= 0) return toast(`${roll.name} · 已满 ${EXPOSURES}`);
   const take = files.slice(0, room);
   // decode two at a time (HEIC takes a second or two each), then file them in the order given
   const decoded = new Array(take.length);
   let next = 0, done = 0, ok = 0, clips = 0;
-  toast(`冲洗中 1 / ${take.length}`, null, null, true);
+  toast(`装片 1/${take.length}`, null, null, true);
   await Promise.all([0, 1].map(async () => {
     while (next < take.length) {
       const i = next++;
       decoded[i] = await store.ingest(take[i]).catch(e => { console.warn('ingest failed', take[i].name, e); return null; });
-      toast(`冲洗中 ${Math.min(++done + 1, take.length)} / ${take.length}`, null, null, true);
+      toast(`装片 ${Math.min(++done + 1, take.length)}/${take.length}`, null, null, true);
     }
   }));
+  const added = [];
   for (let i = 0; i < take.length; i++) {
     const r = decoded[i];
     if (!r) continue;
@@ -1227,30 +1249,34 @@ async function addFiles(files, id) {
       await store.put('photos', rec);
       photos.set(rec.id, rec);
       roll.photoIds.push(rec.id);
+      added.push(rec);
       ok++;
       if (rec.kind === 'video') clips++;
     } catch (e) { console.warn('save failed', take[i].name, e); }
   }
   await store.put('rolls', roll);
-  syncNames();
   if (active?.stock.id === id && mode === 'open') {
     buildFilm();
     refreshRoom();
     pull.target = pull.max;
     pull.lastInput = clock;
     kick();
-  } else {
-    const c = canisters.find(c => c.stock.id === id);
+  } else if (added.length) {
+    const c = canisters.find(c => c.stock.id === id), at = from || lipOf(c);
+    if (hover !== c && mode === 'shelf') { c.tLift = 0.3; c.tOut = 0.55; }
+    kick();
+    // a long queue is shown by its first dozen
+    await Promise.all(added.slice(0, 12).map((rec, i) => feed(c, rec, i, at)));
+    if (hover !== c) rest(c);
     c.tag.classList.remove('bump'); void c.tag.offsetWidth; c.tag.classList.add('bump');
-    c.lift = 0.6;
     kick();
   }
+  syncNames();
   const extra = files.length - take.length, bad = take.length - ok;
-  if (!ok) return toast(take.length > 1 ? `这 ${take.length} 个文件没能读取` : '这个文件没能读取');
-  // "3 张", "2 段视频", "3 张照片、2 段视频"
-  const amount = !clips ? `${ok} 张` : clips === ok ? `${clips} 段视频` : `${ok - clips} 张照片、${clips} 段视频`;
-  toast(extra > 0 ? `装入 ${amount} · 还有 ${extra} 个超出 ${EXPOSURES} 格，没有装入`
-    : bad ? `已装入「${roll.name}」${amount} · ${bad} 个没能读取` : `已装入「${roll.name}」${amount}`);
+  if (!ok) return toast(`没能读取 · ${take.length} 个文件`);
+  // "3 张", "2 段视频", "3 张、2 段视频"
+  const amount = [ok - clips && `${ok - clips} 张`, clips && `${clips} 段视频`].filter(Boolean).join('、');
+  toast([`${roll.name} · 装入 ${amount}`, extra > 0 && `超出 ${extra}`, bad && `没能读取 ${bad}`].filter(Boolean).join(' · '));
 }
 
 const fileInput = $('#file');
@@ -1266,7 +1292,7 @@ function setDrop(on, e) {
   const d = $('#drop');
   if (!on) {
     d.classList.remove('on');
-    if (dropTarget && dropTarget !== active) { dropTarget.tLift = 0; dropTarget.tag.classList.remove('drop'); }
+    if (dropTarget && dropTarget !== active) { rest(dropTarget); dropTarget.tag.classList.remove('drop'); }
     dropTarget = null;
     kick();
     return;
@@ -1275,16 +1301,15 @@ function setDrop(on, e) {
   if (mode === 'shelf') {
     c = canisterAt(e.clientX, e.clientY);
     if (c !== dropTarget) {
-      if (dropTarget) { dropTarget.tLift = 0; dropTarget.tag.classList.remove('drop'); }
-      if (c) { c.tLift = 0.5; c.tag.classList.add('drop'); }
+      if (dropTarget) { rest(dropTarget); dropTarget.tag.classList.remove('drop'); }
+      // the can offers its lip, with the film drawn in out of the way
+      if (c) { Object.assign(c, { tLift: 0.5, tOut: 1.2, tTurn: -0.5, tP: 1.6 }); c.tag.classList.add('drop'); }
       kick();
     }
   }
   dropTarget = c;
   d.classList.toggle('shelf', mode === 'shelf');
   d.classList.add('on');
-  const card = d.querySelector('.drop-card');
-  card.innerHTML = c ? `松开，装入<b>「${rolls.get(c.stock.id).name}」</b><span>${SHORT[c.stock.id]}</span>` : '拖到一卷胶卷上';
 }
 addEventListener('dragenter', e => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; setDrop(true, e); });
 addEventListener('dragover', e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; setDrop(true, e); });
@@ -1296,7 +1321,8 @@ addEventListener('drop', e => {
   setDrop(false);
   if (!e.dataTransfer?.files.length) return;
   if (mode !== 'shelf' && mode !== 'open') return;
-  if (!target) return toast('把照片拖到某一卷胶卷上，就能装进去');
+  if (!target) return;
+  dropPoint = { x: e.clientX, y: e.clientY };
   addFiles([...e.dataTransfer.files], target.stock.id);
 });
 
@@ -1307,8 +1333,11 @@ canvas.addEventListener('pointermove', e => {
   lastPointer.x = e.clientX; lastPointer.y = e.clientY;
   par.tx = e.clientX / innerWidth - 0.5;
   par.ty = e.clientY / innerHeight - 0.5;
-  if (mode === 'shelf') setHover(canisterAt(e.clientX, e.clientY));
-  else if (mode === 'open') {
+  if (mode === 'shelf') {
+    if (down?.can && !down.can.drag && Math.abs(e.clientX - down.x) > 6) grab(down.can, down.x);
+    if (down?.can?.drag) { const D = down.can.drag; D.to = D.from + (e.clientX - D.x) * 0.0125; }
+    else setHover(canisterAt(e.clientX, e.clientY));
+  } else if (mode === 'open') {
     if (down && Math.abs(e.clientX - down.x) > 4 && !pull.drag) {
       pull.drag = { x: down.x, p: pull.target, vx: 0, t: clock, last: e.clientX };
       canvas.className = 'grabbing';
@@ -1319,25 +1348,28 @@ canvas.addEventListener('pointermove', e => {
       const now = performance.now() / 1000, dtp = Math.max(1e-3, now - (D.tw || now - 0.016));
       D.vx = lerp(D.vx, -(e.clientX - D.last) * perPx / dtp, 0.35);
       D.tw = now; D.last = e.clientX;
-      pull.target = D.p + (D.x - e.clientX) * perPx;
+      const raw = D.p + (D.x - e.clientX) * perPx, end = clamp(raw, pull.min, pull.max);
+      pull.target = end + (raw - end) * 0.32;          // past either end the film pulls back
       pull.lastInput = clock;
     } else filmHover(e.clientX, e.clientY);
   }
   kick();
 });
-canvas.addEventListener('pointerleave', () => { par.tx = par.ty = 0; if (mode === 'shelf') setHover(null); hoverSeg = null; kick(); });
+canvas.addEventListener('pointercancel', () => { if (down?.can?.drag) letGo(down.can); down = null; pull.drag = null; });
+canvas.addEventListener('pointerleave', () => { par.tx = par.ty = 0; if (mode === 'shelf' && !down?.can?.drag) setHover(null); hoverSeg = null; kick(); });
 canvas.addEventListener('pointerdown', e => {
   sound.ensure();
   if (e.button !== 0) return;
   // a click away from a name being edited only finishes the edit; it doesn't also open a roll
   if (document.activeElement?.isContentEditable) { document.activeElement.blur(); down = null; return; }
-  down = { x: e.clientX, y: e.clientY };
-  if (mode === 'open') canvas.setPointerCapture(e.pointerId);
+  down = { x: e.clientX, y: e.clientY, can: mode === 'shelf' ? canisterAt(e.clientX, e.clientY) : null };
+  if (mode === 'open' || down.can) canvas.setPointerCapture(e.pointerId);
 });
 canvas.addEventListener('pointerup', e => {
   const d = down;
   down = null;
   if (!d) return;
+  if (d.can?.drag) { letGo(d.can); setHover(canisterAt(e.clientX, e.clientY)); return; }
   if (pull.drag) {
     pull.target += clamp(pull.drag.vx, -40, 40) * 0.22;
     pull.drag = null;
@@ -1357,7 +1389,7 @@ canvas.addEventListener('pointerup', e => {
   }
 });
 addEventListener('wheel', e => {
-  if (mode !== 'open' || lightbox.isOpen) return;
+  if (mode !== 'open' || lightbox.isOpen || simOpen) return;
   const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1;
   const d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * k;
   pull.target = clamp(pull.target + d * 0.011 * (pull.visW / 16), pull.min - 2.4, pull.max + 2.4);
@@ -1367,10 +1399,11 @@ addEventListener('wheel', e => {
 
 addEventListener('keydown', e => {
   if (e.ctrlKey && e.shiftKey && e.code === 'KeyR') { e.preventDefault(); toggleRecording(); return; }
-  if (simOpen && e.key === 'Escape') { closeSimPanel(); return; }
+  if (simOpen && e.key === 'Escape') { closeFilms(); return; }
   if (e.target.isContentEditable || e.target.closest?.('.amt')) return;
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.closest?.('button')) return;      // the button's own
   if (lightbox.isOpen) {
-    if (e.key === 'Escape') lightbox.close();
+    if (e.key === 'Escape') lightbox.zoomed ? lightbox.unzoom() : lightbox.close();
     else if (e.key === 'ArrowLeft') lightbox.go(-1);
     else if (e.key === 'ArrowRight') lightbox.go(1);
     else if (e.key === ' ' && lightbox.isVideo) { e.preventDefault(); lightbox.playPause(); }
@@ -1382,17 +1415,36 @@ addEventListener('keydown', e => {
     if (e.key === 'Escape' || e.key === 'Backspace') closeRoll();
     else if (e.key === 'ArrowRight') stepFrame(1);
     else if (e.key === 'ArrowLeft') stepFrame(-1);
+    else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      const f = active.film, s = f.frames[f.frameAt(f.p - LEADER - pull.sigCenter)];
+      if (s?.kind === 'frame') openLightbox(s);
+    }
+  } else if (mode === 'shelf') {
+    const by = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -L.cols, ArrowDown: L.cols }[e.key];
+    if (by) {
+      e.preventDefault();
+      const i = canisters.indexOf(hover);
+      setHover(canisters[i < 0 ? 0 : i + by] || hover);
+    } else if (e.key === 'Enter' && hover) openRoll(hover);
   }
 });
 
 $('#back').addEventListener('click', () => closeRoll());
 bindName($('#rollName'), () => active?.stock.id);
-$('#scrub').addEventListener('click', e => {
+const scrub = $('#scrub');
+const scrubTo = e => {
   if (mode !== 'open') return;
-  const r = e.currentTarget.getBoundingClientRect();
-  centerFrame(active.film.frameAt(clamp((e.clientX - r.left) / r.width, 0, 1) * pull.span));
-});
+  const r = scrub.getBoundingClientRect();
+  pull.target = clamp(clamp((e.clientX - r.left) / r.width, 0, 1) * pull.span + LEADER + pull.sigCenter, pull.min, pull.max);
+  pull.lastInput = clock;
+  kick();
+};
+scrub.addEventListener('pointerdown', e => { scrub.setPointerCapture(e.pointerId); scrub.classList.add('held'); scrubTo(e); });
+scrub.addEventListener('pointermove', e => { if (scrub.classList.contains('held')) scrubTo(e); });
+for (const ev of ['pointerup', 'pointercancel']) scrub.addEventListener(ev, () => scrub.classList.remove('held'));
 const soundBtn = $('#sound');
+window.anhe?.onAway?.(() => sound.hush());      // minimised while the opening still sounds
 soundBtn.classList.toggle('off', !sound.on);
 soundBtn.addEventListener('click', () => { sound.ensure(); soundBtn.classList.toggle('off', !sound.toggle()); });
 
@@ -1407,7 +1459,7 @@ async function toggleRecording() {
     const r = recBtn.getBoundingClientRect();
     document.body.classList.add('recording');
     try {
-      await recorder.start({ x: r.right - PILL_W, y: r.top, w: PILL_W, h: r.height, dark: document.body.classList.contains('dark') });
+      await recorder.start({ x: r.right - PILL_W, y: r.top, w: PILL_W, h: r.height, dark: document.body.classList.contains('dark') || document.body.classList.contains('night') });
     } catch (e) {
       document.body.classList.remove('recording');
       console.warn('recording failed', e);
@@ -1417,12 +1469,11 @@ async function toggleRecording() {
   }
   const r = await recorder.stop();
   document.body.classList.remove('recording');
-  if (r?.file) toast(`录屏已保存 · ${mmss(r.seconds)}`, '在文件夹中显示', () => window.anhe.rec.reveal());
+  if (r?.file) toast(`录屏已保存 · ${mmss(r.seconds)}`, '打开位置', () => window.anhe.rec.reveal());
 }
 recorder.onEnded = () => { if (recorder.on) toggleRecording(); };
 recBtn.addEventListener('click', toggleRecording);
 window.anhe?.rec.onStopRequest(() => { if (recorder.on) toggleRecording(); });
-for (const [sel, cls] of [['#back', 'reveal'], ['.roll-head', 'reveal d1'], ['.dock', 'reveal d2'], ['#scrub', 'reveal d3']]) $(sel).className += ' ' + cls;
 
 // ---------------------------------------------------------------- data
 async function loadData() {
@@ -1456,23 +1507,17 @@ async function loadData() {
 }
 
 // ---------------------------------------------------------------- boot
-function grain() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
-  const g = c.getContext('2d'), d = g.createImageData(256, 256);
-  for (let i = 0; i < d.data.length; i += 4) { const v = 128 + (Math.random() - 0.5) * 255; d.data[i] = d.data[i + 1] = d.data[i + 2] = v; d.data[i + 3] = 255; }
-  g.putImageData(d, 0, 0);
-  $('#grain').style.backgroundImage = `url(${c.toDataURL()})`;
-}
-
 async function boot() {
-  grain();
+  let eager = false;      // a press while things are still loading counts: the prologue then starts at speed
+  const press = () => { eager = true; };
+  for (const e of ['pointerdown', 'keydown', 'wheel']) addEventListener(e, press, { capture: true, once: true });
+  const calm = CALM || /[?&]prologue=0/.test(location.search);
+  if (!calm) sound.overture();
   await Promise.all([loadLabelFonts(), document.fonts.ready]);
   canisters = STOCKS.map((s, i) => {
     const c = new Canister(s, i, renderer);
     c.film = new Film(s, c.pivot, renderer);
     c.film.light.copy(SUN_DIR);
-    c.tLift = 0; c.tTurn = 0;
     scene.add(c.root);
     return c;
   });
@@ -1480,20 +1525,23 @@ async function boot() {
   buildTags();
   syncNames();
   resize();
+  setLight({ day: 1, table: 0, mirror: 1, bounce: 1 });
   Object.assign(view, shelfView());
-  for (const c of canisters) { c.lift = c.tLift = 1.8; c.apply(); }
-  veil.visible = true;
-  veil.material.uniforms.uAlpha.value = 1;
   camera.position.copy(view.pos); camera.lookAt(view.target);
   await renderer.compileAsync(scene, camera).catch(() => {});
-  step(0.001);
-  render();
-  document.body.classList.remove('booting');
-  window.anhe?.ready?.();
-  tween(1.4, e => { veil.material.uniforms.uAlpha.value = 1 - e; }, { ease: ease.sine, delay: 0.1 }).then(() => { if (mode === 'shelf') veil.visible = false; });
-  await Promise.all(canisters.map(c => tween(1.0, e => { c.lift = c.tLift = 1.8 * (1 - e) ** 3; }, { delay: 0.2 + c.order * 0.07 })));
-  for (const c of canisters) c.tLift = 0;
+  if (!eager) await sound.awake();
+  await prologue({
+    canisters, view, shelfView, tween, ease, lerp, smooth, setLight, STUB, step, render, kick, sound, calm,
+    turnWindow: a => { envTurn = a; },
+    hurry: k => { hurry = k; },
+    eager: () => eager,
+    dawn: () => setNight(false),
+    ready: () => window.anhe?.ready?.(),
+  });
+  hurry = 1;
+  envTurn = 0;
   mode = 'shelf';
+  wake();
   if (lastPointer.x >= 0) setHover(canisterAt(lastPointer.x, lastPointer.y));
   kick();
 }
@@ -1510,25 +1558,27 @@ window.__anhe = {
   add: (i, files) => addFiles(files, canisters[i].stock.id),
   rect: i => frameRect(i),
   sim: id => id ? chooseSim(id) : rollSim(active).id,
-  simPanel: on => on ? openSimPanel() : closeSimPanel(),
+  films: on => on ? openFilms() : closeFilms(),
   simHover: id => previewSim(id),
   amt: v => { if (v != null) setAmt(v, true); return active?.film.lut.amt.value; },
   prints: () => active ? { sim: active.film.sim, n: active.film.prints.size, of: active.film.frameCount, on: active.film.segs.filter(s => s.uniforms.uPrintOn?.value > 0.99).length } : null,
   preview: () => ({ seg: preview.seg?.index ?? -1, playing: !!preview.tex, effects: !!preview.printTex, time: preview.video?.currentTime || 0 }),
   pull: d => { pull.target = clamp(pull.target + d, pull.min, pull.max); pull.lastInput = clock; kick(); },
   state: () => ({ mode, p: active?.film.p, pull: { ...pull, drag: null }, tweens: tweens.size }),
+  sound: () => sound,
   tune(o) {
-    if (o.sun != null) sun.intensity = o.sun;
-    if (o.sunColor) sun.color.set(o.sunColor);
-    if (o.sky != null) sky.intensity = o.sky;
-    if (o.env != null) scene.environmentIntensity = o.env;
+    if (o.light) setLight(o.light);
+    if (o.sunColor) sun.light.color.set(o.sunColor);
     if (o.exposure != null) renderer.toneMappingExposure = o.exposure;
     if (o.wall) wall.material.color.set(o.wall);
     if (o.tone) renderer.toneMapping = THREE[o.tone];
     scene.traverse(m => { if (m.material) [].concat(m.material).forEach(x => { x.needsUpdate = true; }); });
     kick();
   },
-  gobo: () => sun.map.image.toDataURL(),
+  look(pos, target) { Object.assign(view, { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }); kick(); },
+  still: () => { still.t = 99; sun.wind = 0; },
+  pushIn: () => { mode = 'boot'; },
+  turn: (i, a) => { const c = canisters[i]; c.held = true; c.turn = a; shadowsDirty = true; kick(); },
   labels() {
     const k = 0.25, c = document.createElement('canvas');
     c.width = 2048 * k * 3; c.height = 1040 * k * 4;

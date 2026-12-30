@@ -6,10 +6,10 @@
 export const LABEL_W = 2048, LABEL_H = 1040;
 export const EXPOSURES = 36;
 
-const SANS = 'Archivo, "Segoe UI", sans-serif';
+const SANS = 'Archivo, sans-serif';
 const SERIF = '"Instrument Serif", Georgia, serif';
 const SCRIPT = '"Segoe Script", "Instrument Serif", cursive';
-const HAN = '"Noto Sans SC", "Microsoft YaHei UI", sans-serif';
+const HAN = '"Noto Sans SC", sans-serif';
 
 function helpers(ctx) {
   const W = LABEL_W, H = LABEL_H;
@@ -441,7 +441,7 @@ export async function loadLabelFonts() {
     'italic 900 40px Archivo', 'italic 400 40px "Instrument Serif"', '400 40px "Instrument Serif"',
     '500 20px "IBM Plex Mono"', '600 20px "IBM Plex Mono"', '900 40px "Noto Sans SC"', '500 40px "Noto Sans SC"', '700 40px "Segoe Script"',
   ];
-  await Promise.all(specs.map(s => document.fonts.load(s, 'Kodak乐凯黑白').catch(() => {})));
+  await Promise.all(specs.map(s => document.fonts.load(s, 'Kodak乐凯黑白胶卷·中国保定').catch(() => {})));
 }
 
 export function paintLabel(stock, seed = 1) {

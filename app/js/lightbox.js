@@ -1,6 +1,7 @@
-// The enlarger: a frame flies off the strip into a darkened room. It opens in black and white; a tap
-// develops it outwards from where you touched it into the roll's film (or its original colour, when the
-// roll has no film simulation), another tap takes it back. The picture is drawn by grade.js: a photo is
+// The enlarger: a frame flies off the strip into a darkened room. It opens in black and white; a tap pours
+// developer where you touched and the roll's film comes up from there (or its original colour, when the roll
+// has no film simulation), another tap takes it back. Holding the picture down shows it as it came; the
+// wheel goes in to the grain, and a drag moves about in it. The picture is drawn by grade.js: a photo is
 // SpektraLab's print of it once the darkroom has made one (the film's LUT until then), a playing video
 // is the film's LUT with its grain; both take the same develop and the same strength slider.
 import { Grader } from './grade.js';
@@ -20,7 +21,9 @@ function bezier(x1, y1, x2, y2) {
     return f(y1, y2, t);
   };
 }
-const developEase = bezier(.35, .1, .2, 1);
+const developEase = bezier(.3, .25, .45, 1);
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const ZOOM = 6, HOLD = 260;
 
 const loadImage = url => new Promise(res => {
   const im = new Image();
@@ -38,7 +41,8 @@ export class Lightbox {
     this.g = new Grader(el.querySelector('.lb-gl'));
     this.no = el.querySelector('.lb-no span');
     this.of = el.querySelector('.lb-no em');
-    this.state = el.querySelector('.lb-state');
+    this.seg = el.querySelector('.lb-seg');
+    this.zoomEl = el.querySelector('.lb-zoom');
     this.roll = el.querySelector('.lb-roll');
     this.del = el.querySelector('.lb-del');
     this.video = el.querySelector('.lb-video');
@@ -55,7 +59,13 @@ export class Lightbox {
     this.isOpen = false;
     this.busy = false;
     this.bindVideo();
-    this.fig.addEventListener('click', e => { e.stopPropagation(); this.toggle(e); });
+    this.z = { k: 1, x: 0.5, y: 0.5, tk: 1, tx: 0.5, ty: 0.5 };   // zoom, the point of the picture at the middle; where both head
+    this.bindHand();
+    this.seg.addEventListener('click', e => {
+      e.stopPropagation();
+      const b = e.target.closest('button');
+      if (b && !!this.items[this.i].color !== (b.dataset.k === '1')) this.toggle();
+    });
     this.shade.addEventListener('click', () => this.close());
     el.querySelector('.lb-close').addEventListener('click', () => this.close());
     el.querySelector('.lb-prev').addEventListener('click', e => { e.stopPropagation(); this.go(-1); });
@@ -65,16 +75,101 @@ export class Lightbox {
 
   fit(it) {
     const W = innerWidth, H = innerHeight;
-    const bw = W - 2 * Math.max(80, W * 0.07), bh = H - 92 - 118;
+    const bw = W - 2 * Math.max(76, W * 0.05), bh = H - 78 - 88;
     const k = Math.min(bw / it.w, bh / it.h);
     const w = Math.round(it.w * k), h = Math.round(it.h * k);
-    return { x: Math.round((W - w) / 2), y: Math.round(92 + (bh - h) / 2), w, h };
+    return { x: Math.round((W - w) / 2), y: Math.round(78 + (bh - h) / 2), w, h };
+  }
+
+  // the window onto the picture: as it is zoomed the figure grows until it fills the screen, then the
+  // picture moves behind it
+  frame() {
+    const F = this.F, z = this.z, W = innerWidth, H = innerHeight;
+    const w = Math.min(W, F.w * z.k), h = Math.min(H, F.h * z.k), q = clamp((z.k - 1) / 0.6, 0, 1);
+    const cx = F.x + F.w / 2, cy = F.y + F.h / 2;
+    const x = clamp(cx + (W / 2 - cx) * q, w / 2, W - w / 2), y = clamp(cy + (H / 2 - cy) * q, h / 2, H - h / 2);
+    const vw = w / (F.w * z.k), vh = h / (F.h * z.k);
+    z.x = clamp(z.x, vw / 2, 1 - vw / 2); z.y = clamp(z.y, vh / 2, 1 - vh / 2);
+    Object.assign(this.g.view, { x: z.x, y: z.y, w: vw, h: vh });
+    Object.assign(this.fig.style, { left: x - w / 2 + 'px', top: y - h / 2 + 'px', width: w + 'px', height: h + 'px' });
+    const d = Math.min(2, devicePixelRatio || 1);
+    this.g.size(Math.round(w * d), Math.round(h * d));
+    this.fig.classList.toggle('zoomed', z.k > 1.01);
+    this.el.classList.toggle('zoomed', z.k > 1.01);
+    this.zoomEl.textContent = `${z.k.toFixed(1)}×`;
   }
 
   place(r) {
-    Object.assign(this.fig.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
-    const k = Math.min(2, devicePixelRatio || 1);
-    this.g.size(Math.round(r.w * k), Math.round(r.h * k));
+    this.F = r;
+    Object.assign(this.z, { k: 1, x: 0.5, y: 0.5, tk: 1, tx: 0.5, ty: 0.5 });
+    this.frame();
+  }
+
+  get zoomed() { return this.z.tk > 1.01; }
+  unzoom() { Object.assign(this.z, { tk: 1, tx: 0.5, ty: 0.5 }); this.run(); }
+
+  // the pointer on the picture: tap, hold, drag; and the wheel
+  bindHand() {
+    const f = this.fig;
+    let p = null;
+    f.addEventListener('pointerdown', e => {
+      e.stopPropagation();
+      if (e.button !== 0 || this.busy) return;
+      f.setPointerCapture(e.pointerId);
+      p = { x: e.clientX, y: e.clientY, zx: this.z.tx, zy: this.z.ty, moved: false, held: false, dx: 0 };
+      p.timer = setTimeout(() => { if (p && !p.moved) { p.held = true; this.rawTo = 1; this.run(); } }, HOLD);
+    });
+    f.addEventListener('pointermove', e => {
+      if (!p) return;
+      const dx = e.clientX - p.x, dy = e.clientY - p.y;
+      if (!p.moved && !p.held && Math.hypot(dx, dy) > 6) { p.moved = true; clearTimeout(p.timer); f.classList.add('moving'); }
+      if (!p.moved) return;
+      if (this.zoomed) {
+        const F = this.F, z = this.z;
+        z.tx = p.zx - dx / (F.w * z.k); z.ty = p.zy - dy / (F.h * z.k);
+        const vw = this.g.view.w / 2, vh = this.g.view.h / 2;
+        z.tx = clamp(z.tx, vw, 1 - vw); z.ty = clamp(z.ty, vh, 1 - vh);
+        this.run();
+      } else {             // not zoomed: a drag sideways turns to the next picture
+        p.dx = dx;
+        const end = dx > 0 ? this.i === 0 : this.i === this.items.length - 1;
+        f.style.transform = `translateX(${dx * (end ? 0.18 : 0.6)}px)`;
+      }
+    });
+    const up = e => {
+      if (!p) return;
+      const q = p;
+      p = null;
+      clearTimeout(q.timer);
+      f.classList.remove('moving');
+      if (q.held) { this.rawTo = 0; this.run(); return; }
+      if (q.moved) {
+        if (this.zoomed) return;
+        const d = q.dx < -70 ? 1 : q.dx > 70 ? -1 : 0, n = this.i + d;
+        if (d && n >= 0 && n < this.items.length) return void this.go(d);
+        const from = f.style.transform;
+        f.style.transform = '';
+        f.animate([{ transform: from }, { transform: 'none' }], { duration: 420, easing: EASE });
+        return;
+      }
+      if (e.type === 'pointerup') this.toggle(e);
+    };
+    f.addEventListener('pointerup', up);
+    f.addEventListener('pointercancel', up);
+    f.addEventListener('click', e => e.stopPropagation());
+    this.el.addEventListener('wheel', e => {
+      e.preventDefault(); e.stopPropagation();
+      if (!this.isOpen || this.busy || e.target.closest('.amt')) return;
+      const z = this.z, F = this.F, d = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+      const k = clamp(z.tk * Math.exp(-d * 0.0022), 1, ZOOM);
+      // keep what is under the pointer under it
+      const r = f.getBoundingClientRect();
+      const ux = z.tx + (e.clientX - (r.left + r.width / 2)) / (F.w * z.tk), uy = z.ty + (e.clientY - (r.top + r.height / 2)) / (F.h * z.tk);
+      z.tx = clamp(ux + (z.tx - ux) * z.tk / k, 0, 1); z.ty = clamp(uy + (z.ty - uy) * z.tk / k, 0, 1);
+      z.tk = k < 1.02 ? 1 : k;
+      if (z.tk === 1) z.tx = z.ty = 0.5;
+      this.run();
+    }, { passive: false });
   }
 
   // transform + clip that make the full-size figure F sit exactly on the strip's frame rect S
@@ -89,14 +184,16 @@ export class Lightbox {
   }
 
   label() {
-    const it = this.items[this.i], what = it.video ? '画面' : '照片';
-    const film = this.film && this.film.id !== 'none' ? this.film.name.replace(/^(Kodak|Fujifilm|Ilford) /, '') : null;
+    const it = this.items[this.i];
+    const film = this.film && this.film.id !== 'none' ? this.film.name.replace(/^(Kodak|Fujifilm|Ilford) /, '') : '原色';
     this.no.textContent = String(this.i + 1).padStart(2, '0');
     this.of.textContent = '/ ' + String(this.items.length).padStart(2, '0');
-    this.state.innerHTML = it.color
-      ? `<b>${film || '原色'}</b><span>再点一次${what}，回到黑白</span>`
-      : `<b>黑白</b><span>轻点${what}，显影${film ? '成 ' + film : '原色'}</span>`;
-    this.del.lastChild.textContent = it.video ? '删除这段' : '删除这张';
+    const [bw, col] = this.seg.querySelectorAll('button');
+    col.textContent = film;
+    bw.setAttribute('aria-pressed', !it.color);
+    col.setAttribute('aria-pressed', !!it.color);
+    this.el.querySelector('.lb-prev').disabled = this.i === 0;
+    this.el.querySelector('.lb-next').disabled = this.i === this.items.length - 1;
   }
 
   get isVideo() { return !!this.items?.[this.i]?.video; }
@@ -138,23 +235,44 @@ export class Lightbox {
   // draws on frames while something moves: a playing video, or a develop
   run() {
     if (this.raf) return;
+    let last = performance.now();
     const loop = now => {
       this.raf = 0;
       if (!this.isOpen) return;
-      const a = this.anim, playing = this.isVideo && !this.video.paused;
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const a = this.anim, playing = this.isVideo && !this.video.paused, z = this.z, g = this.g;
+      let more = playing;
       if (a) {
         const k = Math.min(1, (now - a.t0) / a.dur);
-        this.g.dev.r = developEase(k) * a.reach;
-        if (k >= 1) { this.g.dev.from = this.g.dev.to; this.g.dev.r = 0; this.anim = null; }
+        g.dev.r = developEase(k) * a.reach;
+        g.dev.wet = Math.min(1, k / 0.06) * (1 - Math.max(0, (k - 0.62) / 0.38));
+        if (k >= 1) { g.dev.from = g.dev.to; g.dev.r = g.dev.wet = 0; this.anim = null; }
+        more = true;
       }
       if (this.fade) {
-        const k = Math.min(1, (now - this.fade) / 520);
-        this.g.printOn = k * k * (3 - 2 * k);
+        const k = Math.min(1, (now - this.fade) / 620);
+        g.printOn = k * k * (3 - 2 * k);
         if (k >= 1) this.fade = null;
+        more = true;
+      }
+      const raw = this.rawTo || 0;
+      if (g.raw !== raw) { g.raw += (raw - g.raw) * (1 - Math.exp(-dt * 16)); if (Math.abs(raw - g.raw) < 0.004) g.raw = raw; more = true; }
+      if (Math.abs(z.tk - z.k) + Math.abs(z.tx - z.x) + Math.abs(z.ty - z.y) > 1e-4) {
+        const e = 1 - Math.exp(-dt * 14);
+        z.k *= Math.pow(z.tk / z.k, e);
+        z.x += (z.tx - z.x) * e; z.y += (z.ty - z.y) * e;
+        if (Math.abs(z.tk - z.k) < 0.002) z.k = z.tk;
+        const x = z.x, y = z.y;
+        this.frame();
+        // held at the picture's edge: that is where it was going
+        if (z.x !== x) z.tx = z.x;
+        if (z.y !== y) z.ty = z.y;
+        more = true;
       }
       if (playing) this.tick();
-      this.g.draw();
-      if (this.anim || this.fade || playing) this.raf = requestAnimationFrame(loop);
+      g.draw();
+      if (more || this.anim || this.fade) this.raf = requestAnimationFrame(loop);
     };
     this.raf = requestAnimationFrame(loop);
   }
@@ -198,7 +316,8 @@ export class Lightbox {
     this.fade = null;
     this.g.el = null;
     this.g.setPrint(null);
-    Object.assign(this.g.dev, { from: it.color ? 1 : 0, to: it.color ? 1 : 0, r: 0 });
+    Object.assign(this.g.dev, { from: it.color ? 1 : 0, to: it.color ? 1 : 0, r: 0, wet: 0 });
+    this.g.raw = this.rawTo = 0;
     this.setVideo(it);
     this.label();
     const print = !it.video && this.printFor ? this.printFor(it, 3).then(url => url && loadImage(url)) : null;
@@ -240,7 +359,8 @@ export class Lightbox {
     this.g.setGrain(opts.grain || null);
     this.g.setHalation(opts.halation || null);
     this.amt.hidden = !this.film || this.film.id === 'none';
-    this.roll.innerHTML = `<b>${meta.name}</b><span>${meta.stock}</span>`;
+    this.roll.querySelector('b').textContent = meta.name;
+    this.roll.querySelector('span').textContent = meta.stock;
     const it = items[i];
     const F = this.fit(it);
     this.place(F);
@@ -260,6 +380,10 @@ export class Lightbox {
   async close() {
     if (!this.isOpen || this.busy) return;
     this.busy = true;
+    if (this.zoomed) {
+      this.unzoom();
+      await new Promise(r => { const wait = () => (this.z.k > 1.002 ? requestAnimationFrame(wait) : r()); wait(); });
+    }
     const F = this.fig.getBoundingClientRect();
     const to = this.o.rectFor?.(this.i);
     this.el.classList.remove('on');
@@ -283,10 +407,11 @@ export class Lightbox {
     it.color = !it.color;
     const r = this.fig.getBoundingClientRect(), k = this.g.canvas.width / r.width;
     const x = e ? e.clientX - r.left : r.width / 2, y = e ? e.clientY - r.top : r.height / 2;
-    const reach = (Math.hypot(Math.max(x, r.width - x), Math.max(y, r.height - y)) + 120) * k;
+    // far enough that the slowest part of the pool's edge has passed the furthest corner
+    const reach = Math.hypot(Math.max(x, r.width - x), Math.max(y, r.height - y)) * k + this.g.feather * 1.9;
     // a develop already running settles where it was heading before the new one starts
-    Object.assign(this.g.dev, { from: this.anim ? this.g.dev.to : this.g.dev.from, to: it.color ? 1 : 0, x: x * k, y: y * k, r: 0 });
-    this.anim = { t0: performance.now(), dur: 1100, reach };
+    Object.assign(this.g.dev, { from: this.anim ? this.g.dev.to : this.g.dev.from, to: it.color ? 1 : 0, x: x * k, y: y * k, r: 0, wet: 0 });
+    this.anim = { t0: performance.now(), dur: it.color ? 1700 : 1150, reach };
     this.run();
     this.label();
     this.o.onColor?.(it);
@@ -296,8 +421,10 @@ export class Lightbox {
     const n = this.i + d;
     if (this.busy || n < 0 || n >= this.items.length) return;
     this.busy = true;
-    await this.fig.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: `translateX(${-d * 36}px)` }],
-      { duration: 170, easing: 'ease-in', fill: 'forwards' }).finished;
+    const at = this.fig.style.transform || 'none', x = parseFloat(/-?[\d.]+/.exec(at.slice(11))?.[0] || 0);
+    this.fig.style.transform = '';
+    await this.fig.animate([{ opacity: 1, transform: at }, { opacity: 0, transform: `translateX(${x - d * 48}px)` }],
+      { duration: 180, easing: 'ease-in', fill: 'forwards' }).finished;
     this.i = n;
     const it = this.items[n];
     this.place(this.fit(it));

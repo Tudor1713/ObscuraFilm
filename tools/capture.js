@@ -11,15 +11,31 @@ const [outDir, stepsFile] = process.argv.slice(-2);
 app.setPath('userData', path.join(os.tmpdir(), 'anhe-harness-' + (process.env.ANHE_PROFILE || 'fresh')));
 if (!process.env.ANHE_PROFILE) fs.rmSync(app.getPath('userData'), { recursive: true, force: true });
 const { serve, createWindow } = require('../main.js');
+const OFF = process.env.ANHE_OFFSCREEN !== '0';   // render off screen unless asked otherwise
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   serve();
   const w = parseInt(process.env.ANHE_W || '1440'), h = parseInt(process.env.ANHE_H || '900');
-  const win = createWindow({ width: w, height: h, x: 40, y: 40 });
+  const win = createWindow({ width: w, height: h, x: parseInt(process.env.ANHE_X || '40'), y: 40, ...(OFF ? { webPreferences: {
+    preload: path.join(__dirname, '..', 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false, offscreen: { deviceScaleFactor: parseFloat(process.env.ANHE_DPR || '1.5') },
+  } } : {}) });
+  if (!OFF) win.show = win.showInactive;
+  if (OFF) { win.show = () => {}; win.webContents.setFrameRate(60); }
   const logs = [];
   win.webContents.on('console-message', (e) => logs.push(`[${e.level}] ${e.message}`));
   await new Promise(r => win.webContents.once('did-finish-load', r));
+  if (process.env.ANHE_CALM) {
+    win.webContents.debugger.attach();
+    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  }
+  if (process.env.ANHE_PROLOGUE !== '1') {       // straight to the shelf, unless the opening is what is looked at
+    win.loadURL(win.webContents.getURL() + '?prologue=0');
+    await new Promise(r => win.webContents.once('did-finish-load', r));
+  }
+  // a page off screen never has the focus, and without it no focus or blur events: pretend it has
+  if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach();
+  await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
   const steps = JSON.parse(fs.readFileSync(stepsFile, 'utf8'));
   fs.mkdirSync(outDir, { recursive: true });
   for (const s of steps) {
