@@ -1,29 +1,32 @@
 # 暗盒 · ObscuraFilm
 
-一个把照片装进 35mm 胶卷里的桌面相册。照片和视频装进胶卷柜上的十二卷胶卷，抽出底片在灯箱上一格格看；点开一张，它在暗房里从黑白显影成你选的胶片。胶片模拟直接调用 [SpektraLab](https://github.com/JamesQiu2005/SpektraLab) 的光谱引擎，颗粒、光晕、成色剂耦合、放大机滤色都按它算。
+[下载 Windows 2.0.1](https://github.com/Tudor1713/ObscuraFilm/releases/download/v2.0.1/ObscuraFilm-2.0.1-win-x64.exe) · [macOS 1.1.0](https://github.com/Tudor1713/ObscuraFilm/releases/tag/v1.1.0-macos.1) · [胶片引擎](#胶片引擎) · [本机存储](#数据在哪)
 
-A desktop photo album that keeps your pictures on 35 mm film: twelve canisters on a shelf, a strip you pull out frame by frame, and a darkroom where each frame develops from black and white into the film you chose — printed by SpektraLab's spectral film engine, grain and halation included. Windows, Electron + three.js.
+把一次旅行装进一卷 35 mm 胶片。沿着木架找出那卷照片，抽出底片，在灯箱上慢慢向右拉。选中一格，黑白影像就会从你点到的位置开始显色。换一卷胶片，同一片天空的颜色和颗粒也会跟着变。
 
-## Windows 版
+![暗盒的胶卷柜，窗光照在两层木架和十二卷胶片上](docs/shelf.jpg)
 
-下载 [ObscuraFilm-2.0.1-win-x64.exe](https://github.com/Tudor1713/ObscuraFilm/releases/download/v2.0.1/ObscuraFilm-2.0.1-win-x64.exe)，双击安装。支持 64 位 Windows 10 / 11，内置胶片引擎。安装包没有代码签名，Windows 拦下时点「更多信息 → 仍要运行」。
+*An offline desktop album for photos and video. Pull a roll from the shelf, browse the strip, and develop a frame in the darkroom with SpektraLab’s spectral film engine.*
 
-## Apple 芯片 Mac 版
+## 第一卷
 
-已公开发布 [Mac 安装包与完整源码（v1.1.0-macos.1）](https://github.com/Tudor1713/ObscuraFilm/releases/tag/v1.1.0-macos.1)。支持 M 系列芯片、macOS 15+，内置 SpektraLab 的 ARM64 C++ / Metal 胶片引擎，沿用本项目的原有前端与相册交互。
+| 装片与看片 | 选择胶片 |
+| --- | --- |
+| ![灯箱上抽出的连续底片](docs/roll.jpg) | ![在看片台切换胶片](docs/picker.jpg) |
+| 把照片和视频拖进同一卷。用滚轮或方向键移动底片，按回车放大。 | 选择「原色」或 25 种胶片之一，拖动浓度比较色调和颗粒。每卷单独记住设置。 |
 
-- 安装：下载 `ObscuraFilm-1.1.0-mac-arm64.dmg`，将「暗盒.app」拖入 Applications。
-- Mac 完整源码：下载 Release 附件 `ObscuraFilm-macOS-source.zip`，包含引擎源码、Metal 内核、运行资源、构建脚本与许可证；保留可执行权限。解压后见 `README-macOS.md`。
-- 本版为 ad-hoc 本地签名，未经 Apple Developer ID 公证；首次打开方式见 Release 说明。
-- Mac 源码目前通过 Release 完整源码附件分发；默认分支与下文是 Windows 版 2.0.1，2.0 的改动还没有进 Mac 版。GitHub 自动生成的 Source code 是默认分支快照。
+![暗房中放大的日落照片，底部为同卷的相邻画面](docs/lightbox.jpg)
 
-![胶卷柜](docs/shelf.jpg)
+照片先用色表预览，再由 [SpektraLab](https://github.com/JamesQiu2005/SpektraLab) 完成渲染。放大后可以看暗部颗粒和亮部光晕，按住画面查看原图。视频播放时实时应用色表和颗粒、光晕近似效果。
 
-| 抽出底片 | 选胶片 |
-|---|---|
-| ![胶片](docs/roll.jpg) | ![胶片模拟](docs/picker.jpg) |
+## 选择平台
 
-![放大显影](docs/lightbox.jpg)
+| 平台 | 发行版本 | 内容 |
+| --- | --- | --- |
+| Windows 10 / 11 x64 | [2.0.1 安装包](https://github.com/Tudor1713/ObscuraFilm/releases/tag/v2.0.1) | 当前主分支的胶卷柜、灯箱、暗房与原生引擎 |
+| Apple 芯片 · macOS 15+ | [1.1.0 DMG 与 Mac 源码](https://github.com/Tudor1713/ObscuraFilm/releases/tag/v1.1.0-macos.1) | 独立的 ARM64 / Metal 版本，保留 1.x 的相册交互 |
+
+Windows 双击 EXE 安装。Mac 打开 DMG，把「暗盒」拖进「应用程序」。Mac 开发者请下载同页的 `ObscuraFilm-macOS-source.zip`，按照其中的 `README-macOS.md` 构建。Windows 安装包未签名，Mac 版本使用本地签名。
 
 ## 能做什么
 
